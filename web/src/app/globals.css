@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* shadcn/ui 主题变量。组件通过 bg-background、text-muted-foreground 这类类名引用 */
+:root {
+  --radius: .875rem;
+  --background: #f6f7fb;
+  --foreground: #202239;
+  --card: oklch(1 0 0);
+  --card-foreground: #202239;
+  --popover: oklch(1 0 0);
+  --popover-foreground: #202239;
+  --primary: #614be2;
+  --primary-foreground: #f6f7fb;
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: #614be2;
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: #666c82;
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: #614be2;
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: #e3e5ee;
+  --input: #e3e5ee;
+  --ring: #7863ef;
+}
+
+@theme inline {
+  --color-neutral-50: #f7f8fc;
+  --color-neutral-100: #f0f1f7;
+  --color-neutral-200: #e3e5ee;
+  --color-neutral-300: #d4d7e3;
+  --color-neutral-400: #737990;
+  --color-neutral-500: #63697e;
+  --color-neutral-600: #50566e;
+  --color-neutral-700: #393e59;
+  --color-neutral-900: #202239;
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+}
+
+@layer base {
+  button:enabled, summary, select:enabled { cursor: pointer; }
+  input, select, textarea { max-width: 100%; accent-color: var(--primary); }
+  :focus-visible { outline: 3px solid #9888ff; outline-offset: 2px; }
+  ::selection { background: #ded8ff; color: #241866; }
+  h1 { overflow-wrap: anywhere; }
+  dialog::backdrop { backdrop-filter: blur(5px); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; animation-duration: .01ms !important; }
+  }
+}
+
+@layer components {
+  .studio-nav {
+    color: white;
+    background: linear-gradient(160deg, #212239, #18192b 70%);
+  }
+  .studio-nav :is(a, button:not([aria-label])) {
+    @apply flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm transition-colors;
+    color: #c8cada;
+  }
+  .studio-nav :is(a, button):hover { background: #ffffff0f; color: white; }
+  .studio-nav :is(a[aria-current]) {
+    background: #373354;
+    color: #fff;
+    font-weight: 550;
+  }
+  .studio-nav a[aria-current]::after {
+    content: '';
+    @apply ml-auto size-1.5 rounded-full bg-violet-300;
+  }
+  .studio-nav :is(a,button) svg { width: 18px; height: 18px; stroke-width: 1.75; }
+  .studio-nav a[aria-current] svg { color: #b5aaff; }
+  .studio-main > div { margin-inline: auto; }
+  .studio-main h1 { font-size: clamp(1.32rem,2vw,1.7rem); line-height: 1.35; font-weight: 670; }
+  .page-head { @apply mb-6 flex items-start justify-between gap-3 sm:mb-8; }
+  .page-head > div { min-width: 0; }
+  .page-head p { @apply mt-1.5 text-sm leading-relaxed text-neutral-500; }
+  .page-head > a { @apply shrink-0; }
+  .input {
+    @apply w-full min-w-0 rounded-md border border-neutral-300 bg-white px-3 py-2.5 text-sm outline-none transition-shadow placeholder:text-neutral-400 disabled:bg-neutral-100;
+  }
+  .input:focus, select:focus-visible, textarea:focus-visible {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px #614be219;
+  }
+  .label { @apply mb-1.5 block text-sm font-medium text-neutral-700; }
+  .hint { @apply mt-1.5 text-xs leading-relaxed text-neutral-500; }
+  .field-error { @apply mt-1 text-xs text-red-600; }
+  .btn, .btn-primary, .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border px-3.5 py-2 text-sm font-medium transition disabled:opacity-50;
+    box-shadow: 0 1px 2px #22254908;
+  }
+  .btn { @apply border-neutral-200 bg-white text-neutral-700 hover:border-violet-200 hover:bg-violet-50 hover:text-primary; }
+  .btn-primary {
+    @apply border-transparent bg-primary text-white hover:bg-[#503acc];
+    box-shadow: 0 2px 4px #4e35cc25;
+  }
+  .btn-danger { @apply border-red-100 bg-white text-red-600 hover:bg-red-50; }
+  .card {
+    @apply min-w-0 rounded-lg border border-neutral-200 bg-white;
+    box-shadow: 0 2px 5px #21244504, 0 5px 16px #27294b04;
+  }
+  :is(a,button).card { transition: box-shadow .2s, transform .2s; }
+  @media (hover:hover) {
+    :is(a,button).card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px #25214413; }
+  }
+  .mask-cover { background: linear-gradient(145deg,#2420372e,#1c192e66); }
+  .mask-cover svg {
+    box-sizing: content-box;
+    padding: 9px;
+    color: white;
+    border: 1px solid #ffffff4a;
+    border-radius: 50%;
+    background: #1d19372b;
+    transition: background .2s;
+  }
+  .mask-cover:hover svg { background: #1d19378a; }
+  .login-canvas {
+    background: radial-gradient(ellipse at 20% 10%, #e5e0ff, transparent 52%),
+                radial-gradient(ellipse at 92% 92%, #deeaff, transparent 55%), var(--background);
+  }
+  .login-canvas section { box-shadow: 0 18px 70px #33267813; }
+  .login-canvas :is(.input,button) { min-height: 44px; }
+}
+button:disabled{opacity:.48}
+nav a:hover{color:var(--primary)}

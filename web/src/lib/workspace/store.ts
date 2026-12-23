@@ -1,0 +1,208 @@
+import 'server-only'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { computeTimeline, projectSchema, type ProjectAsset, type ProjectSummary, type VideoProject } from './schema'
+import { createNewProject } from './blueprints'
+import type { WorkflowId } from './schema'
+
+/**
+ * Local file-backed workspace repository.
+ * Each project lives in `<repo-root>/projects/<project-id>/` with:
+ *   - project.json
+ *   - assets/<file>
+ *   - voice/<file>
+ *   - exports/<file>
+ */
+export function projectsRoot() {
+  return process.env.CAB_PROJECTS_DIR
+    ? path.resolve(process.env.CAB_PROJECTS_DIR)
+    : path.resolve(process.cwd(), '../projects')
+}
+
+const SAFE_ID = /^[a-z0-9][a-z0-9-_]{1,63}$/
+const SAFE_FILE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,160}$/
+
+export function assertProjectId(id: string) {
+  if (!SAFE_ID.test(id)) throw new Error('无效的项目 ID')
+  return id
+}
+
+export function assertSafeFilename(name: string) {
+  if (!SAFE_FILE.test(name) || name.includes('..')) throw new Error('无效的文件名')
+  return name
+}
+
+export function projectDir(id: string) {
+  return path.join(projectsRoot(), assertProjectId(id))
+}
+
+export function projectFilePath(id: string, bucket: 'assets' | 'voice' | 'exports', filename: string) {
+  return path.join(projectDir(id), bucket, assertSafeFilename(filename))
+}
+
+export async function ensureProjectDirs(id: string) {
+  const dir = projectDir(id)
+  await Promise.all([
+    mkdir(path.join(dir, 'assets'), { recursive: true }),
+    mkdir(path.join(dir, 'voice'), { recursive: true }),
+    mkdir(path.join(dir, 'exports'), { recursive: true }),
+  ])
+  return dir
+}
+
+function summarize(project: VideoProject): ProjectSummary {
+  const tl = computeTimeline(project)
+  const voicedCount = project.blocks.filter((b) => Boolean(b.audio?.file)).length
+  return {
+    id: project.id,
+    title: project.title,
+    workflow: project.workflow,
+    theme: project.theme,
+    aspect: project.aspect,
+    blockCount: project.blocks.length,
+    assetCount: project.assets.length,
+    voicedCount,
+    exportCount: project.exports.length,
+    estimatedSec: Math.round(tl.totalSec),
+    updatedAt: project.updatedAt,
+  }
+}
+
+export async function listProjects(): Promise<ProjectSummary[]> {
+  const root = projectsRoot()
+  await mkdir(root, { recursive: true })
+  const entries = await readdir(root, { withFileTypes: true })
+  const items: ProjectSummary[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !SAFE_ID.test(entry.name)) continue
+    try {
+      const raw = await readFile(path.join(root, entry.name, 'project.json'), 'utf8')
+      const parsed = projectSchema.safeParse(JSON.parse(raw))
+      if (parsed.success) items.push(summarize(parsed.data))
+    } catch {
+      // Ignore malformed/incomplete directories
+    }
+  }
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+export async function getProject(id: string): Promise<VideoProject | null> {
+  try {
+    const raw = await readFile(path.join(projectDir(id), 'project.json'), 'utf8')
+    const parsed = projectSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export async function saveProject(project: VideoProject): Promise<VideoProject> {
+  const validated = projectSchema.parse({
+    ...project,
+    updatedAt: new Date().toISOString(),
+  })
+  const dir = await ensureProjectDirs(validated.id)
+  const tmp = path.join(dir, 'project.json.tmp')
+  await writeFile(tmp, JSON.stringify(validated, null, 2), 'utf8')
+  await writeFile(path.join(dir, 'project.json'), JSON.stringify(validated, null, 2), 'utf8')
+  await rm(tmp, { force: true })
+  return validated
+}
+
+export async function createProject(input: {
+  workflow: WorkflowId
+  title?: string
+  primaryVoice?: string
+  secondaryVoice?: string
+}): Promise<VideoProject> {
+  const datePart = new Date().toISOString().slice(0, 10)
+  const rand = Math.random().toString(36).slice(2, 7)
+  const id = `${input.workflow}-${datePart}-${rand}`
+  const project = createNewProject({
+    id,
+    workflow: input.workflow,
+    title: input.title,
+    primaryVoice: input.primaryVoice,
+    secondaryVoice: input.secondaryVoice,
+  })
+  return saveProject(project)
+}
+
+export async function deleteProject(id: string) {
+  await rm(projectDir(id), { recursive: true, force: true })
+}
+
+export async function saveProjectAsset(
+  projectId: string,
+  file: { name: string; mimeType: string; bytes: Uint8Array; width?: number; height?: number; durationSec?: number },
+): Promise<{ project: VideoProject; asset: ProjectAsset }> {
+  const project = await getProject(projectId)
+  if (!project) throw new Error('项目不存在')
+  const isVideo = file.mimeType.startsWith('video/')
+  const isImage = file.mimeType.startsWith('image/')
+  if (!isVideo && !isImage) throw new Error('仅支持图片或 MP4/MOV/WebM 录屏文件')
+
+  const extMap: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'video/mp4': 'mp4',
+    'video/quicktime': 'mov',
+    'video/webm': 'webm',
+  }
+  const ext = extMap[file.mimeType] || (isVideo ? 'mp4' : 'png')
+  const assetId = `ast_${Math.random().toString(36).slice(2, 10)}`
+  const filename = `${assetId}.${ext}`
+  await ensureProjectDirs(projectId)
+  await writeFile(projectFilePath(projectId, 'assets', filename), file.bytes)
+
+  const asset: ProjectAsset = {
+    id: assetId,
+    name: file.name.slice(0, 160),
+    kind: isVideo ? 'video' : 'image',
+    mimeType: file.mimeType,
+    filename,
+    size: file.bytes.byteLength,
+    width: file.width,
+    height: file.height,
+    durationSec: file.durationSec,
+    summary: '',
+    tags: [],
+    createdAt: new Date().toISOString(),
+  }
+
+  const next = await saveProject({
+    ...project,
+    assets: [...project.assets, asset],
+  })
+  return { project: next, asset }
+}
+
+export async function removeProjectAsset(projectId: string, assetId: string): Promise<VideoProject> {
+  const project = await getProject(projectId)
+  if (!project) throw new Error('项目不存在')
+  const target = project.assets.find((a) => a.id === assetId)
+  if (target) {
+    await rm(projectFilePath(projectId, 'assets', target.filename), { force: true }).catch(() => {})
+  }
+  return saveProject({
+    ...project,
+    assets: project.assets.filter((a) => a.id !== assetId),
+    blocks: project.blocks.map((b) => ({
+      ...b,
+      assetId: b.assetId === assetId ? '' : b.assetId,
+      secondaryAssetId: b.secondaryAssetId === assetId ? '' : b.secondaryAssetId,
+    })),
+    packaging: {
+      ...project.packaging,
+      coverAssetId: project.packaging.coverAssetId === assetId ? '' : project.packaging.coverAssetId,
+    },
+  })
+}
+
+export async function statProjectFile(projectId: string, bucket: 'assets' | 'voice' | 'exports', filename: string) {
+  const fullPath = projectFilePath(projectId, bucket, filename)
+  const info = await stat(fullPath)
+  return { fullPath, size: info.size }
+}

@@ -28,11 +28,19 @@ export type Project = z.infer<typeof projectSchema>
 export type Sound = { src: string; duration: number }
 export type MovieProps = { project: Project; images: Record<string, string>; sounds: Record<string, Sound> }
 export const soundKey = (p: Project, s: Scene) => JSON.stringify([p.voice, p.rate, s.text.trim()])
-export function timeline({ project, sounds }: MovieProps) {
+/** Silent tail kept after narration ends, seconds. Scene duration is max(user seconds, audio + tail). */
+export const AUDIO_TAIL_SEC = 0.32
+
+export type TimelineOptions = {
+  audioTailSec?: number
+}
+
+export function timeline({ project, sounds }: MovieProps, options: TimelineOptions = {}) {
+  const audioTailSec = options.audioTailSec ?? AUDIO_TAIL_SEC
   let total = 0
   const shots = project.scenes.map((scene) => {
     const sound = sounds[soundKey(project, scene)]
-    const frames = Math.ceil(Math.max(scene.seconds, sound ? sound.duration + 0.55 : 0) * fps)
+    const frames = Math.ceil(Math.max(scene.seconds, sound ? sound.duration + audioTailSec : 0) * fps)
     const start = total
     total += frames
     return { scene, sound, start, frames }

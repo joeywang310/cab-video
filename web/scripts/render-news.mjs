@@ -5,6 +5,7 @@ import path from 'node:path'
 import { demo, showSchema, check, sequence, keyFor } from '../src/lib/news/model.ts'
 import { withCards } from '../src/lib/news/sample.ts'
 import { synthesize } from '../src/lib/studio/speech.ts'
+import { imageSizeFromBytes } from '../src/lib/shared/letterbox.ts'
 const dir = path.resolve(process.argv[2])
 const media = path.join(dir, 'media')
 await mkdir(media, { recursive: true })
@@ -13,14 +14,24 @@ const show =
     ? await withCards(demo)
     : showSchema.parse(JSON.parse(await readFile(path.join(dir, 'show.json'), 'utf8')))
 if (check(show)) throw Error(check(show))
-await copyFile('public/coast.m4a', path.join(media, 'coast.m4a'))
+if (show.music) {
+  // Required when enabled: fail loudly instead of rendering without BGM.
+  await copyFile('public/coast.m4a', path.join(media, 'coast.m4a')).catch(() => {
+    throw Error('背景音乐 public/coast.m4a 缺失（节目已开启音乐）')
+  })
+}
 const speech = {}
 for (const [i, item] of show.items.entries()) {
   delete item.material
   delete item.url
+  item.imageSizes = []
   for (const [j, img] of item.images.entries()) {
     const file = i + '-' + j + '.jpg'
-    await writeFile(path.join(media, file), Buffer.from(img.split(',')[1], 'base64'))
+    const bytes = Buffer.from(img.split(',')[1] ?? '', 'base64')
+    if (!bytes.length) throw Error(`第 ${i + 1} 条新闻的第 ${j + 1} 张配图数据为空`)
+    // Natural size lets the movie map arrow pointers through the contain letterbox.
+    item.imageSizes[j] = imageSizeFromBytes(bytes)
+    await writeFile(path.join(media, file), bytes)
     item.images[j] = '/' + file
   }
 }
@@ -29,6 +40,9 @@ if (show.voice !== 'off') {
   const texts = [...new Set(lines)]
   const audio = await synthesize(show, texts, dir)
   for (const [i, result] of audio.entries()) {
+    if (!result.wav?.length || !(result.duration > 0)) {
+      throw Error(`配音合成结果异常：「${texts[i].slice(0, 24)}」无有效音频`)
+    }
     const name = i + '.wav'
     await writeFile(path.join(media, name), result.wav)
     speech[keyFor(show, texts[i])] = { src: '/' + name, duration: result.duration }

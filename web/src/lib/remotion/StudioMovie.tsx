@@ -14,12 +14,15 @@ import {
 } from 'remotion'
 import { THEMES, type ThemeSpec } from '../workspace/blueprints'
 import {
+  AUDIO_OFFSET_FRAMES,
   computeTimeline,
   type CameraMotion,
   type ProjectAsset,
   type SceneBlock,
   type VideoProject,
 } from '../workspace/schema'
+import { containRect } from '../shared/letterbox'
+import { weightedCaptionSpans } from '../shared/captions'
 
 export type StudioMovieProps = {
   project: VideoProject
@@ -35,7 +38,10 @@ export type StudioMovieProps = {
   previewTotalBlocks?: number
 }
 
-const TRANSITION_FRAMES = 7
+// Crossfade must finish before the next scene's narration starts, otherwise
+// the outgoing scene (frozen on its last frame, caption included) is still
+// fading while the new voice is already speaking.
+const TRANSITION_FRAMES = AUDIO_OFFSET_FRAMES
 
 function resolveMediaUrl(url: string) {
   if (!url) return ''
@@ -76,10 +82,13 @@ function getActiveCaptionState(
   if (!clean) return null
   const chunks = clean.match(/.{1,18}(?:[，。！？；：]|$)|.{1,18}/gu) ?? [clean]
   const estMs = Math.max(1600, (clean.length / 4.6) * 1000)
-  const segSpan = estMs / Math.max(1, chunks.length)
-  const idx = Math.min(chunks.length - 1, Math.floor(spokenMs / segSpan))
-  const progress = Math.max(0, Math.min(1, (spokenMs - idx * segSpan) / Math.max(120, segSpan)))
-  return { text: chunks[Math.max(0, idx)] ?? clean, progress, segmentIndex: idx, totalSegments: chunks.length }
+  const spans = weightedCaptionSpans(chunks)
+  const frac = Math.max(0, Math.min(0.999999, spokenMs / estMs))
+  const found = spans.findIndex((span) => frac >= span.startFrac && frac < span.endFrac)
+  const idx = found === -1 ? chunks.length - 1 : found
+  const span = spans[idx]
+  const progress = Math.max(0, Math.min(1, (frac - span.startFrac) / Math.max(0.01, span.endFrac - span.startFrac)))
+  return { text: chunks[idx] ?? clean, progress, segmentIndex: idx, totalSegments: chunks.length }
 }
 
 function formatAnimatedDisplayValue(value: number, displayValue: string | undefined, unit: string, t: number): string {
@@ -371,23 +380,15 @@ function AssetFrame({
 
   // Map image-space percentages (0..100 as seen by the multimodal model) into container-space
   // percentages when objectFit='contain' creates top/bottom or left/right letterbox margins.
-  let imgLeftPct = 0
-  let imgTopPct = 0
-  let imgWidthPct = 100
-  let imgHeightPct = 100
-  if (fit === 'contain' && asset.width && asset.height && frameWidth > 0 && height > 0) {
-    const assetRatio = asset.width / asset.height
-    const boxRatio = frameWidth / height
-    if (assetRatio > boxRatio) {
-      // Letterboxed top & bottom
-      imgHeightPct = (boxRatio / assetRatio) * 100
-      imgTopPct = (100 - imgHeightPct) / 2
-    } else if (assetRatio < boxRatio) {
-      // Pillarboxed left & right
-      imgWidthPct = (assetRatio / boxRatio) * 100
-      imgLeftPct = (100 - imgWidthPct) / 2
-    }
-  }
+  // Shared with the news pipeline's arrow mapping (lib/shared/letterbox).
+  const contain =
+    fit === 'contain'
+      ? containRect(frameWidth, height, asset.width, asset.height)
+      : { leftPct: 0, topPct: 0, widthPct: 100, heightPct: 100 }
+  const imgLeftPct = contain.leftPct
+  const imgTopPct = contain.topPct
+  const imgWidthPct = contain.widthPct
+  const imgHeightPct = contain.heightPct
 
   const mappedFocusX = imgLeftPct + ((block.focusX ?? 50) / 100) * imgWidthPct
   const mappedFocusY = imgTopPct + ((block.focusY ?? 50) / 100) * imgHeightPct

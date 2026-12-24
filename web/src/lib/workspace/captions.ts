@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { spokenCaptionWeights } from '../shared/captions'
 import type { CaptionSegment } from './schema'
 
 /**
@@ -175,12 +176,15 @@ export function buildCaptionSegments(
   text: string,
   durationSec: number,
   acoustic?: { envDb: Float32Array; durationMs: number } | null,
+  spokenText?: string,
 ): CaptionSegment[] {
   const chunks = splitCaptionChunks(text)
   if (!chunks.length) return []
 
   const totalMs = Math.max(200, acoustic?.durationMs || Math.round(durationSec * 1000))
-  const weights = chunks.map((s) => Math.max(1, s.replace(/[，。！？；：、,.!?;:\s]/g, '').length))
+  // Weight by what is actually spoken (numbers/abbreviations expanded), not
+  // the display text — the two lengths differ enough to skew boundaries.
+  const weights = spokenCaptionWeights(chunks, spokenText)
   const totalWeight = weights.reduce((a, b) => a + b, 0)
 
   if (chunks.length === 1) {

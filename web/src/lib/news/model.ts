@@ -24,6 +24,16 @@ export const itemSchema = z.object({
         .regex(/^data:image\/jpeg;base64,[a-zA-Z0-9+/]+=*$/),
     )
     .max(4),
+  /**
+   * Natural pixel size per image, parallel to `images`. Filled in by the
+   * render script when data URLs are staged to files (preview parses the
+   * data URL directly); needed to map arrow pointers through the
+   * `objectFit: contain` letterbox.
+   */
+  imageSizes: z
+    .array(z.object({ width: z.number().positive(), height: z.number().positive() }).nullable())
+    .max(4)
+    .optional(),
   lines: z.array(lineSchema).min(1).max(16),
 })
 export const showSchema = z.object({
@@ -56,13 +66,32 @@ export const blankItem: Item = { title: '', source: '', url: '', material: '', i
 export function keyFor(show: Show, text: string) {
   return JSON.stringify([show.voice, show.rate, text.trim()])
 }
-export function sequence(show: Show, speech: Speech = {}) {
+/** Silent tail after a narration line, seconds (scaled down for short lines). */
+export const LINE_TAIL_SEC = 0.32
+/** Silent tail after title/intro/outro parts, seconds (scaled down for short text). */
+export const TITLE_TAIL_SEC = 0.55
+
+export type SequenceOptions = {
+  lineTailSec?: number
+  titleTailSec?: number
+}
+
+/** Padding scales with content length so short parts don't drag dead air. */
+function scaledTail(baseSec: number, text: string): number {
+  const lengthFactor = 0.55 + 0.45 * Math.min(1, text.trim().length / 36)
+  return baseSec * lengthFactor
+}
+
+export function sequence(show: Show, speech: Speech = {}, options: SequenceOptions = {}) {
+  const lineTailSec = options.lineTailSec ?? LINE_TAIL_SEC
+  const titleTailSec = options.titleTailSec ?? TITLE_TAIL_SEC
   let total = 0
   function part(item: number, line: number, text: string) {
     const start = total
     const sound = show.voice === 'off' ? undefined : speech[keyFor(show, text)]
+    const tailSec = scaledTail(line === -1 ? titleTailSec : lineTailSec, text)
     const frames = Math.ceil(
-      fps * ((sound?.duration ?? Math.max(1.7, (text.trim().length * 44) / show.rate)) + (line === -1 ? 0.55 : 0.32)),
+      fps * ((sound?.duration ?? Math.max(1.7, (text.trim().length * 44) / show.rate)) + tailSec),
     )
     total += frames
     return { item, line, text, start, frames, sound }

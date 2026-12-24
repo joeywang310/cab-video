@@ -359,7 +359,7 @@ export function ProjectWorkbench({
           : project.voiceConfig.primaryName,
       mood: type === 'hook' ? 'spark' : 'natural',
       sfx: type === 'prompt' ? 'type' : type === 'benchmark' ? 'ding' : 'pop',
-      seed: 42 + project.blocks.length,
+      seed: 42,
     })
     mutate((prev) => ({ ...prev, blocks: [...prev.blocks, newBlk] }))
     setSelectedId(newBlk.id)
@@ -2142,11 +2142,11 @@ export function ProjectWorkbench({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-[11px] text-neutral-500">Qwen 情感语气</label>
+                      <label className="mb-1 block text-[11px] text-neutral-500">Qwen 情感语气{block.voiceOverride ? '（本块单独设置）' : '（默认全片统一，改动后本块单独生效）'}</label>
                       <select
                         className="input py-1.5 text-xs"
                         value={block.mood}
-                        onChange={(e) => updateBlock(block.id, { mood: e.target.value as VoiceMood })}
+                        onChange={(e) => updateBlock(block.id, { mood: e.target.value as VoiceMood, voiceOverride: true })}
                       >
                         {Object.entries(MOOD_LABELS).map(([k, v]) => (
                           <option key={k} value={k}>
@@ -2168,7 +2168,7 @@ export function ProjectWorkbench({
                         disabled={block.mood === 'natural'}
                         className="mt-1.5 w-full"
                         value={block.strength}
-                        onChange={(e) => updateBlock(block.id, { strength: Number(e.target.value) })}
+                        onChange={(e) => updateBlock(block.id, { strength: Number(e.target.value), voiceOverride: true })}
                       />
                     </div>
 
@@ -2183,7 +2183,7 @@ export function ProjectWorkbench({
                         step={0.02}
                         className="mt-1.5 w-full"
                         value={block.tempo}
-                        onChange={(e) => updateBlock(block.id, { tempo: Number(e.target.value) })}
+                        onChange={(e) => updateBlock(block.id, { tempo: Number(e.target.value), voiceOverride: true })}
                       />
                     </div>
 

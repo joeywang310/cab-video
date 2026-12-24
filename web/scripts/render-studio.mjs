@@ -1,6 +1,6 @@
 import { bundle } from '@remotion/bundler'
 import { renderMedia, selectComposition } from '@remotion/renderer'
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { projectSchema, soundKey, demo } from '../src/lib/studio/model.ts'
 import { synthesize } from '../src/lib/studio/speech.ts'
@@ -8,25 +8,43 @@ import { synthesize } from '../src/lib/studio/speech.ts'
 const dir = path.resolve(process.argv[2])
 const assets = path.join(dir, 'media')
 await mkdir(assets, { recursive: true })
-await copyFile('public/coast.m4a', path.join(assets, 'coast.m4a'))
 const project =
   process.argv[3] === '--demo'
     ? demo
     : projectSchema.parse(JSON.parse(await readFile(path.join(dir, 'project.json'), 'utf8')))
+if (project.music) {
+  // Required when enabled: fail loudly instead of rendering without BGM.
+  await copyFile('public/coast.m4a', path.join(assets, 'coast.m4a')).catch(() => {
+    throw Error('背景音乐 public/coast.m4a 缺失（项目已开启音乐）')
+  })
+}
 const inputProps = { project, images: {}, sounds: {} }
 for (const [i, scene] of project.scenes.entries()) {
   if (scene.image.startsWith('data:')) {
     const name = 'local-' + i + '.jpg'
-    await writeFile(path.join(assets, name), Buffer.from(scene.image.split(',')[1], 'base64'))
+    const bytes = Buffer.from(scene.image.split(',')[1] ?? '', 'base64')
+    if (!bytes.length) throw Error(`第 ${i + 1} 个场景的图片数据为空`)
+    await writeFile(path.join(assets, name), bytes)
     scene.image = 'local-' + i
     inputProps.images[scene.image] = '/' + name
-  } else if (scene.image.length === 36) inputProps.images[scene.image] = '/' + scene.image + '.jpg'
+  } else if (scene.image.length === 36) {
+    // Gallery image pre-staged into media/ by the export route; verify it is
+    // really there instead of rendering a broken frame.
+    const staged = await stat(path.join(assets, scene.image + '.jpg')).catch(() => null)
+    if (!staged || staged.size === 0) {
+      throw Error(`第 ${i + 1} 个场景的图库图片 ${scene.image}.jpg 未暂存或为空`)
+    }
+    inputProps.images[scene.image] = '/' + scene.image + '.jpg'
+  }
 }
 const lines = project.scenes.map((s) => s.text.trim()).filter(Boolean)
 if (project.voice !== 'off') {
   const texts = [...new Set(lines)]
   const audio = await synthesize(project, texts, dir)
   for (const [i, result] of audio.entries()) {
+    if (!result.wav?.length || !(result.duration > 0)) {
+      throw Error(`配音合成结果异常：「${texts[i].slice(0, 24)}」无有效音频`)
+    }
     const name = i + '.wav'
     await writeFile(path.join(assets, name), result.wav)
     inputProps.sounds[soundKey(project, { text: texts[i] })] = { src: '/' + name, duration: result.duration }

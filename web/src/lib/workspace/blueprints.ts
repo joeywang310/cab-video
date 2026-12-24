@@ -124,8 +124,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
 3. 每一块必须同时写：
    - text：画面字幕，20~55字，口语化、有网感。
    - spokenText：必填！专门给中文 TTS 朗读的文本，把所有阿拉伯数字/小数/百分比写成中文口语读法、英文缩写拆开或转自然读音（例如 "1,113块" 写成 "一千一百一十三块"，"1.882" 写成 "一点八八二"，"MCP" 写成 "M C P"），不得留空。
-   - mood：从 natural / wonder / spark / hush / tender 中选择，高能亮点用 spark，惊叹数据用 wonder，吐槽避坑用 hush。
-   - tempo：按情绪给差异化语速（0.88~1.14），不要全片统一语速！例如 hook / spark 提速到 1.08~1.12，natural 用 1.03~1.05，wonder 降到 0.98~1.00，hush / tender 降到 0.94~0.98 留出反差感。
+   - mood / tempo：默认全片统一（mood 用 natural、tempo 用 1.04），不要逐块差异化——逐块跳变语气语速会让配音像拼接。只有个别块确实需要情绪或语速变化时，才给该块填 voiceOverride: true 并指定 mood（spark/wonder/hush/tender）与 tempo，其余块不要填 voiceOverride。
    - pauseMs：按节奏给句尾停顿（hook 紧凑 140~180ms，数据/揭秘 240~320ms，结尾 340~450ms）。
    - cameraMotion：绑定了图片素材时必选！需要特写局部细节选 focus-zoom（并填 focusX/focusY 0~100 坐标与 focusZoom 1.25~1.7），氛围展示选 zoom-in 或 zoom-out，宽图横移选 pan，纯录屏选 none。
    - sfx：从 none / pop / whoosh / ding / type / glitch 中选择（hook 用 whoosh/glitch，prompt 用 type，重点数据用 ding/pop）。`,
@@ -144,7 +143,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'spark',
         strength: 0.85,
-        tempo: 1.08,
+        tempo: 1.04,
         pauseMs: 160,
         seed: 42,
         assetId: '',
@@ -190,9 +189,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'natural',
         strength: 0.6,
-        tempo: 1.05,
+        tempo: 1.04,
         pauseMs: 220,
-        seed: 43,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -238,7 +237,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         strength: 0.75,
         tempo: 1.04,
         pauseMs: 240,
-        seed: 44,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -288,7 +287,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         strength: 0.8,
         tempo: 1.04,
         pauseMs: 260,
-        seed: 45,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -336,9 +335,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'hush',
         strength: 0.65,
-        tempo: 1.02,
+        tempo: 1.04,
         pauseMs: 360,
-        seed: 46,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -400,7 +399,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
 1. 严守事实：只依据用户提供的材料，明确标注估算与消息来源，不编造数字。
 2. 合理分配块类型：开场用 hook 点出今天最重磅的看点；关键数据对比用 benchmark；配图细节解读用 spotlight（并绑定对应 assetId）；技术差异用 compare；结尾用 outro。
 3. 每块必须给出画面字幕 text（20~55字）和必填的 TTS 专用读音 spokenText（把所有数字、小数、百分比与英文缩写转成中文顺口读法，不可留空）。
-4. 按 mood 给出差异化语速 tempo（0.92~1.12）与停顿 pauseMs（spark/hook 1.06~1.10，natural 1.02~1.04，wonder 0.98，hush/tender 0.94~0.98），并为绑定图片的镜头指定合理的 cameraMotion（focus-zoom / zoom-in / zoom-out / pan / none）。`,
+4. mood / tempo 默认全片统一（natural / 1.04），不要逐块差异化语速；只有个别块确实需要变化时才填 voiceOverride: true 并指定 mood 与 tempo。停顿 pauseMs 按节奏给（hook 紧凑 140~180ms，数据/揭秘 240~320ms，结尾 340~450ms），并为绑定图片的镜头指定合理的 cameraMotion（focus-zoom / zoom-in / zoom-out / pan / none）。`,
     createStarterBlocks: () => [
       {
         id: 'blk_news_1',
@@ -418,7 +417,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         strength: 0.75,
         tempo: 1.04,
         pauseMs: 220,
-        seed: 51,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -462,9 +461,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'wonder',
         strength: 0.8,
-        tempo: 1.03,
+        tempo: 1.04,
         pauseMs: 260,
-        seed: 52,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -512,9 +511,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'natural',
         strength: 0.5,
-        tempo: 1.02,
+        tempo: 1.04,
         pauseMs: 360,
-        seed: 53,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -576,7 +575,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
 - speakerSide="right"（吐槽位，观众嘴替，爱追问"真有这么神？""费不费钱？""不会翻车吧？"）
 要求：
 1. 开场用 hook 抛话题，随后用 4~6 块 dialogue 交替对话，中间可穿插 1~2 块 prompt 或 spotlight 展示干货证据，最后 outro 收尾。
-2. 对话短平快，每句 15~42 字，自然有停顿（pauseMs 设为 120~240ms），情绪丰富（spark/wonder/hush 穿插），并按语气给差异化 tempo（吐槽/高能 1.06~1.12，追问/揭秘 0.96~1.00，温和收尾 0.94~0.98）。
+2. 对话短平快，每句 15~42 字，自然有停顿（pauseMs 设为 120~240ms）。mood / tempo 默认全片统一（natural / 1.04），不要逐句差异化语气语速——双人音色本身已有区分，逐句跳变只会像拼接；只有个别句确实需要情绪变化时才填 voiceOverride: true 并指定 mood 与 tempo。
 3. 每块必须同时给出字幕 text 和必填的 TTS 朗读文本 spokenText（数字与英文缩写全部写成中文口语读法）。绑定图片时指定 cameraMotion。`,
     createStarterBlocks: () => [
       {
@@ -593,9 +592,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'spark',
         strength: 0.75,
-        tempo: 1.06,
+        tempo: 1.04,
         pauseMs: 180,
-        seed: 61,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -639,9 +638,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'right',
         mood: 'hush',
         strength: 0.7,
-        tempo: 1.08,
+        tempo: 1.04,
         pauseMs: 160,
-        seed: 62,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -685,9 +684,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'left',
         mood: 'wonder',
         strength: 0.75,
-        tempo: 1.05,
+        tempo: 1.04,
         pauseMs: 180,
-        seed: 63,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,
@@ -731,9 +730,9 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
         speakerSide: 'right',
         mood: 'spark',
         strength: 0.8,
-        tempo: 1.06,
+        tempo: 1.04,
         pauseMs: 320,
-        seed: 64,
+        seed: 42,
         assetId: '',
         secondaryAssetId: '',
         focusX: 50,

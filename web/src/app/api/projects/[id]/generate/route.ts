@@ -54,15 +54,12 @@ async function loadAssetImagesForDirector(
   return results
 }
 
-/** Mood-aware default tempo & pause (aligned with Voice Studio video.py recommendations) */
-const MOOD_TEMPO_DEFAULTS: Record<VoiceMood, number> = {
-  spark: 1.09,
-  natural: 1.03,
-  wonder: 0.98,
-  hush: 0.95,
-  tender: 0.94,
-}
-
+/**
+ * Pause defaults by mood. Tempo/mood are NOT differentiated per block by
+ * default (A1): narration uses the project defaults so adjacent blocks don't
+ * jump in tone/speed; a block only deviates when explicitly marked
+ * `voiceOverride: true`.
+ */
 const MOOD_PAUSE_DEFAULTS: Record<VoiceMood, number> = {
   spark: 170,
   natural: 220,
@@ -92,6 +89,7 @@ const aiBlockSchema = z.object({
   mood: voiceMoodSchema.optional(),
   strength: z.number().min(0).max(2).optional(),
   tempo: z.number().min(0.8).max(1.2).optional(),
+  voiceOverride: z.boolean().optional(),
   pauseMs: z.number().int().min(0).max(2500).optional(),
   assetId: z.string().optional(),
   focusX: z.number().min(0).max(100).optional(),
@@ -302,6 +300,7 @@ ${motionManual}
           mood: orig.mood,
           strength: orig.strength,
           tempo: orig.tempo,
+          voiceOverride: orig.voiceOverride,
           pauseMs: orig.pauseMs,
           seed: orig.seed,
           audio: orig.audio,
@@ -354,7 +353,7 @@ ${motionManual}
 
 ${motionManual}
 
-现在请只重写指定的一块分镜，保持上下文连贯。严格返回单个分镜的 JSON 对象（包含 type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。其中 spokenText 必须将所有数字/小数/英文缩写转为中文口播读法，tempo 按 mood 给差异化语速（0.92~1.12）。`,
+现在请只重写指定的一块分镜，保持上下文连贯。严格返回单个分镜的 JSON 对象（包含 type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。其中 spokenText 必须将所有数字/小数/英文缩写转为中文口播读法，mood/tempo 默认全片统一（不要逐块差异化语速，逐块跳变会让配音像拼接）；只有该块确实需要情绪/语速变化时才填 voiceOverride: true 并给出 mood/tempo，其余情况不要填 voiceOverride。`,
         userText: JSON.stringify({
           projectTitle: project.title,
           aspect: project.aspect,
@@ -378,7 +377,8 @@ ${motionManual}
             id: b.id,
             annotationStyle: resolvedAnnotation,
             showPointer: resolvedAnnotation !== 'none',
-            tempo: rewritten.tempo ?? MOOD_TEMPO_DEFAULTS[resolvedMood] ?? b.tempo,
+            tempo: rewritten.tempo ?? b.tempo,
+            voiceOverride: rewritten.voiceOverride ?? b.voiceOverride,
             pauseMs: rewritten.pauseMs ?? MOOD_PAUSE_DEFAULTS[resolvedMood] ?? b.pauseMs,
             spokenText:
               rewritten.spokenText?.trim() ||
@@ -422,7 +422,8 @@ ${motionManual}
       "speakerSide": "left 或 right",
       "mood": "natural | wonder | spark | hush | tender",
       "strength": 0.75,
-      "tempo": 1.06,
+      "tempo": 1.04,
+      "voiceOverride": false,
       "pauseMs": 220,
       "assetId": "如果匹配到用户上传的素材就填对应 assetId，否则留空字符串",
       "cameraMotion": "none | zoom-in | zoom-out | focus-zoom | pan",
@@ -471,7 +472,7 @@ ${motionManual}
     })
 
     const output = fullScriptSchema.parse(extractJsonObject(raw))
-    const rawBlocks = output.blocks.map((item, idx) => {
+    const rawBlocks = output.blocks.map((item) => {
       const resolvedMood: VoiceMood = item.mood ?? (item.type === 'hook' ? 'spark' : 'natural')
       const resolvedAssetId = item.assetId && validAssetIds.has(item.assetId) ? item.assetId : ''
       const resolvedType = blueprint.allowedBlocks.includes(item.type) ? item.type : 'spotlight'
@@ -487,8 +488,9 @@ ${motionManual}
         spokenText,
         speakerLabel:
           item.speakerSide === 'right' ? project.voiceConfig.secondaryName : project.voiceConfig.primaryName,
-        seed: 42 + idx,
-        tempo: item.tempo ?? MOOD_TEMPO_DEFAULTS[resolvedMood] ?? project.voiceConfig.defaultTempo,
+        seed: 42,
+        tempo: item.tempo ?? project.voiceConfig.defaultTempo,
+        voiceOverride: item.voiceOverride ?? false,
         pauseMs: item.pauseMs ?? MOOD_PAUSE_DEFAULTS[resolvedMood] ?? 220,
         cameraMotion: item.cameraMotion ?? 'none',
         annotationStyle: resolvedAnnotation,

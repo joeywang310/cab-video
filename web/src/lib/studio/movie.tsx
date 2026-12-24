@@ -1,6 +1,7 @@
 import { AbsoluteFill, Html5Audio, Img, Sequence, staticFile, useCurrentFrame } from 'remotion'
 import { Coast } from './coast'
 import { fps, timeline, type MovieProps } from './model'
+import { weightedCaptionIndex } from '../shared/captions'
 
 export function Movie(props: MovieProps) {
   const frame = useCurrentFrame()
@@ -36,7 +37,7 @@ export function Movie(props: MovieProps) {
             .replace(/\s+/g, ' ')
             .match(/.{1,17}(?:[，。！？]|$)|.{1,17}/gu) ?? []
         const progress = sound ? (local - 5) / (fps * sound.duration) : t
-        const caption = chunks[Math.max(0, Math.min(chunks.length - 1, Math.floor(progress * chunks.length)))]
+        const caption = chunks[weightedCaptionIndex(chunks, progress)]
         return (
           <Sequence key={i} from={start} durationInFrames={frames + fade}>
             <AbsoluteFill

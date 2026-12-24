@@ -164,6 +164,13 @@ export const blockSchema = z.object({
   mood: voiceMoodSchema.default('natural'),
   strength: z.number().min(0).max(2).default(0.75),
   tempo: z.number().min(0.8).max(1.2).default(1.04),
+  /**
+   * Explicit per-block voice direction. Unless true, synthesis ignores this
+   * block's mood/strength/tempo and uses the project defaults, so adjacent
+   * blocks don't jump in tone/speed (A1). Set by manual edits in the
+   * workbench or by AI only for blocks that truly need a change.
+   */
+  voiceOverride: z.boolean().optional(),
   pauseMs: z.number().int().min(0).max(2500).default(240),
   seed: z.number().int().min(0).max(2147483647).default(42),
 
@@ -238,6 +245,9 @@ export const voiceConfigSchema = z.object({
   primaryName: z.string().max(24).default('小柚'),
   secondaryName: z.string().max(24).default('阿桃'),
   defaultTempo: z.number().min(0.8).max(1.2).default(1.05),
+  /** Project-wide narration mood/strength; per-block values apply only with voiceOverride. */
+  defaultMood: voiceMoodSchema.optional(),
+  defaultStrength: z.number().min(0).max(2).optional(),
   bgmEnabled: z.boolean().default(true),
   bgmVolume: z.number().min(0).max(0.5).default(0.14),
   sfxEnabled: z.boolean().default(true),
@@ -342,23 +352,60 @@ export function estimateSpeechSec(text: string, tempo = 1.04) {
   return Math.max(1.6, clean.length / (4.6 * Math.max(0.8, tempo)))
 }
 
-export function computeTimeline(project: VideoProject): {
+/** Breathing room before narration starts inside a scene (~133ms at 30fps). Scene crossfade must not exceed this. */
+export const AUDIO_OFFSET_FRAMES = 4
+
+/** Block types whose visual payload needs dwell time to read (data/charts/steps), so minDurationSec applies in full. */
+const DWELL_BLOCK_TYPES: ReadonlySet<BlockType> = new Set([
+  'stat-grid',
+  'benchmark',
+  'checklist',
+  'pipeline',
+  'compare',
+  'screencast',
+])
+
+export type TimelineOptions = {
+  /** Frames before narration starts in each scene. */
+  audioOffsetFrames?: number
+  /** Multiplier on each block's pauseMs before length scaling. */
+  pauseScale?: number
+  /** Floor for the scaled minimum duration of non-dwell blocks, seconds. */
+  minDurationFloorSec?: number
+}
+
+/**
+ * Scene durations are driven by narration length. Padding scales with
+ * sentence length so short lines don't drag a silent tail: the 2.4s minimum
+ * only applies in full to dwell blocks (reading data/charts), and the
+ * trailing pause shrinks for short sentences.
+ */
+export function computeTimeline(
+  project: VideoProject,
+  options: TimelineOptions = {},
+): {
   entries: TimelineEntry[]
   totalFrames: number
   totalSec: number
   width: number
   height: number
 } {
+  const audioOffsetFrames = options.audioOffsetFrames ?? AUDIO_OFFSET_FRAMES
+  const pauseScale = options.pauseScale ?? 1
+  const minDurationFloorSec = options.minDurationFloorSec ?? 1.2
   let cursor = 0
   const entries: TimelineEntry[] = project.blocks.map((block, index) => {
-    const audioOffsetFrames = 4 // ~133ms breathing room at scene entry
-    const pauseSec = Math.max(0.08, block.pauseMs / 1000)
     const voiceOff = project.voiceConfig.primaryVoice === 'off' && !block.voice
     const hasAudio = !voiceOff && Boolean(block.audio?.file && block.audio.durationSec > 0)
     const spokenSec = hasAudio
       ? block.audio!.durationSec
       : estimateSpeechSec(block.spokenText || block.text, block.tempo || project.voiceConfig.defaultTempo)
-    const durationSec = Math.max(block.minDurationSec, spokenSec + pauseSec + audioOffsetFrames / FPS)
+    const pauseLengthFactor = spokenSec < 1.5 ? 0.6 : spokenSec < 3 ? 0.85 : 1
+    const pauseSec = Math.max(0.08, (block.pauseMs / 1000) * pauseScale * pauseLengthFactor)
+    const effectiveMinDurationSec = DWELL_BLOCK_TYPES.has(block.type)
+      ? block.minDurationSec
+      : Math.min(block.minDurationSec, Math.max(minDurationFloorSec, minDurationFloorSec + spokenSec * 0.15))
+    const durationSec = Math.max(effectiveMinDurationSec, spokenSec + pauseSec + audioOffsetFrames / FPS)
     const durationFrames = Math.max(24, Math.ceil(durationSec * FPS))
     const entry: TimelineEntry = {
       block,

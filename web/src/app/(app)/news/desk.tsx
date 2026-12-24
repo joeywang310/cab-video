@@ -38,6 +38,7 @@ import {
 } from '@/lib/news/model'
 import { writeNews } from './actions'
 import { draft } from '@/lib/draft'
+import { containRect, imageSizeFromDataUrl, mapBoxPointToImage, mapImagePointToBox } from '@/lib/shared/letterbox'
 
 type Props = {
   speakers: { id: string; name: string }[]
@@ -749,22 +750,40 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
                 className="relative block aspect-[562/443] w-full cursor-crosshair overflow-hidden rounded-xl border bg-[#fffcf6]"
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect()
-                  const pct = (pos: number) => Math.max(0, Math.min(100, Math.round(pos * 100)))
+                  // Store the target in image space: convert the click from
+                  // box percentages through the contain letterbox, matching
+                  // how the movie maps it back onto the displayed image.
+                  const size = imageSizeFromDataUrl(selected)
+                  const contain = containRect(562, 443, size?.width, size?.height)
+                  const point = mapBoxPointToImage(
+                    ((e.clientX - rect.left) / rect.width) * 100,
+                    ((e.clientY - rect.top) / rect.height) * 100,
+                    contain,
+                  )
                   change({
                     pointer: true,
-                    x: pct((e.clientX - rect.left) / rect.width),
-                    y: pct((e.clientY - rect.top) / rect.height),
+                    x: Math.round(point.xPct),
+                    y: Math.round(point.yPct),
                   })
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img className="absolute inset-0 h-full w-full object-contain" alt="新闻配图" src={selected} />
-                {line.pointer && (
-                  <span
-                    className="absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-red-500 bg-red-400/20"
-                    style={{ left: line.x + '%', top: line.y + '%' }}
-                  />
-                )}
+                {line.pointer &&
+                  (() => {
+                    const size = imageSizeFromDataUrl(selected)
+                    const marker = mapImagePointToBox(
+                      line.x,
+                      line.y,
+                      containRect(562, 443, size?.width, size?.height),
+                    )
+                    return (
+                      <span
+                        className="absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-red-500 bg-red-400/20"
+                        style={{ left: marker.xPct + '%', top: marker.yPct + '%' }}
+                      />
+                    )
+                  })()}
               </button>
               <p className="hint">点击图片设置箭头落点。其他口播可以复用此图，分别标记重点。</p>
             </>

@@ -37,6 +37,7 @@ for (const [i, item] of show.items.entries()) {
 }
 const lines = sequence(show).parts.map((p) => p.text.trim())
 if (show.voice !== 'off') {
+  console.log('stage voicing')
   const texts = [...new Set(lines)]
   const audio = await synthesize(show, texts, dir)
   for (const [i, result] of audio.entries()) {
@@ -48,6 +49,7 @@ if (show.voice !== 'off') {
     speech[keyFor(show, texts[i])] = { src: '/' + name, duration: result.duration }
   }
 }
+console.log('stage bundling')
 const serveUrl = await bundle({
   entryPoint: path.resolve('src/lib/news/root.tsx'),
   publicDir: media,
@@ -60,6 +62,7 @@ try {
     browserExecutable: process.env.CAB_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   }
   const composition = await selectComposition({ ...opts, id: 'Daily' })
+  console.log('stage rendering')
   let last = -1
   await renderMedia({
     ...opts,

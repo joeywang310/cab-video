@@ -47,6 +47,15 @@ type Props = {
   storageKey: string
   local: boolean
 }
+const STAGE_LABELS: Record<string, string> = {
+  queued: '排队中',
+  preparing: '准备素材',
+  voicing: '合成配音',
+  bundling: '打包渲染环境',
+  cover: '渲染封面',
+  rendering: '渲染视频',
+  done: '完成',
+}
 const stamp = (frames: number) =>
   Math.floor(frames / fps / 60) + ':' + String(Math.floor(frames / fps) % 60).padStart(2, '0')
 async function request(body: unknown) {
@@ -116,7 +125,8 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
   const [busySec, setBusySec] = useState(0)
   const [sounds, setSounds] = useState<Speech>({})
   const [job, setJob] = useState('')
-  const [progress, setProgress] = useState(0)
+  const [progress, setProgress] = useState<number | null>(null)
+  const [stage, setStage] = useState('')
   const [download, setDownload] = useState('')
   const player = useRef<PlayerRef>(null)
   const confirm = useConfirm()
@@ -146,13 +156,20 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
         if (!res.ok || res.redirected) throw Error('导出任务不可用，请重新登录或检查本机服务')
         const result = await res.json()
         if (cancel) return
-        if (result.state === 'failed') throw Error('渲染失败，请检查 Mac 中文语音、Chrome 和磁盘空间')
+        if (result.state === 'failed') throw Error(result.error || '渲染失败，请检查 Mac 中文语音、Chrome 和磁盘空间')
+        if (result.state === 'cancelled') {
+          sessionStorage.removeItem(jobKey)
+          setJob('')
+          toast.info('导出已取消')
+          return
+        }
         if (result.state === 'ready') {
           setDownload('/api/news?id=' + id + '&download=1')
           setJob('')
           toast.success('导出完成，请点击下载 MP4')
         } else {
           setProgress(result.progress)
+          setStage(result.stage || '')
           setJob(id!)
           timer = setTimeout(poll, 2000)
         }
@@ -264,9 +281,12 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
     const needed = [...new Set(parts.filter((p) => !p.sound).map((p) => p.text.trim()))]
     const audio: Speech = {}
     for (const p of parts) if (p.sound) audio[keyFor(show, p.text)] = p.sound
-    for (let n = 0; n < needed.length; n += 8) {
-      setBusy('配音 ' + (n + 1) + ' / ' + needed.length)
-      const texts = needed.slice(n, n + 8)
+    // Send every missing line in one batch: short-line merge grouping must
+    // match the export pass exactly so preview audio is reused byte-for-byte
+    // from the speech cache instead of re-synthesized with different groups.
+    for (let n = 0; n < needed.length; n += 64) {
+      setBusy('配音 ' + Math.min(n + 64, needed.length) + ' / ' + needed.length)
+      const texts = needed.slice(n, n + 64)
       const result = await request({ action: 'speech', voice: show.voice, rate: show.rate, texts })
       texts.forEach((text, i) => {
         audio[keyFor(show, text)] = result[i]
@@ -282,8 +302,16 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
     const { id } = await request({ action: 'export', show: showSchema.parse(show) })
     sessionStorage.setItem(jobKey, id)
     setDownload('')
-    setProgress(0)
+    setProgress(null)
+    setStage('queued')
     setJob(id)
+  }
+  async function cancelRender() {
+    if (!job) return
+    await fetch('/api/news?id=' + job, { method: 'DELETE' }).catch(() => {})
+    sessionStorage.removeItem(jobKey)
+    setJob('')
+    toast.info('已请求取消导出')
   }
   const selected = item.images[line.image]
   return (
@@ -315,8 +343,15 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
         </button>
         <button disabled={!!busy || !local || !!job} className="btn-primary" onClick={() => work('提交中', render)}>
           <Download size={16} />
-          {job ? '渲染中 ' + progress + '%' : '导出 MP4'}
+          {job
+            ? (STAGE_LABELS[stage] || '导出中') + (progress !== null ? ' ' + progress + '%' : '…')
+            : '导出 MP4'}
         </button>
+        {job && (
+          <button className="btn" onClick={() => void cancelRender()}>
+            取消导出
+          </button>
+        )}
       </header>
       {download && (
         <div className="card mb-4 flex items-center justify-between gap-3 p-3 text-sm">

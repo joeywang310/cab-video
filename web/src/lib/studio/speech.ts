@@ -1,5 +1,6 @@
 import { execFile} from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import { createHash} from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
 import { promisify} from 'node:util'
 import path from 'node:path'
 const run = promisify(execFile)
@@ -340,6 +341,106 @@ return { wav: encodeWav16(slice), durationSec: frames / audio.sampleRate}
 }
 
 // ---------------------------------------------------------------------------
+// On-disk speech cache (B1: preview audio == export audio)
+// ---------------------------------------------------------------------------
+
+/**
+* Preview synthesis (news/studio routes) and export synthesis (render
+* scripts) both go through `synthesize`, so caching at that layer makes the
+* export reuse the exact WAV the user previewed instead of re-synthesizing.
+* The cache key covers everything that changes the audio: post-processing
+* version, voice, rate, seed and the group's member texts (group composition
+* matters — the same joined string split differently slices differently).
+* Entries are the *processed* group WAV (trimmed + loudness-aligned), so a
+* cache hit slices byte-identically to the preview.
+*
+* Location: CAB_SPEECH_CACHE_DIR, else `<repo-root>/.speech-cache` (cwd is
+* web/ for both the Next server and the render scripts, same assumption as
+* the `../voice-studio` resolution below). Bounded by TTL + total size with
+* opportunistic oldest-first eviction on write; any cache I/O failure
+* degrades to plain synthesis rather than failing the request.
+*/
+const SPEECH_CACHE_VERSION = 'speech-cache-v1-proc2'
+const SPEECH_CACHE_TTL_MS = 7 * 24 * 3600 * 1000
+const SPEECH_CACHE_MAX_BYTES = 512 * 1024 * 1024
+let lastCacheSweep = 0
+
+export function speechCacheDir(): string {
+return process.env.CAB_SPEECH_CACHE_DIR
+? path.resolve(process.env.CAB_SPEECH_CACHE_DIR)
+: path.resolve('../.speech-cache')
+}
+
+function speechCacheKey(settings: Settings, memberTexts: string[]): string {
+return createHash('sha1')
+.update(
+JSON.stringify([SPEECH_CACHE_VERSION, settings.voice, settings.rate, SPEECH_SEED, memberTexts]),
+)
+.digest('hex')
+}
+
+async function readSpeechCache(key: string): Promise<Buffer | null> {
+try {
+const file = path.join(speechCacheDir(), key + '.wav')
+const info = await stat(file)
+if (info.size <= 44 || Date.now() - info.mtimeMs > SPEECH_CACHE_TTL_MS) return null
+const wav = await readFile(file)
+parseWav(wav) // validate; a corrupt entry is a miss, overwritten on write
+return wav
+} catch {
+return null
+}
+}
+
+async function writeSpeechCache(key: string, wav: Buffer): Promise<void> {
+try {
+const dir = speechCacheDir()
+await mkdir(dir, { recursive: true})
+const tmp = path.join(dir, `.${key}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+await writeFile(tmp, wav)
+await rename(tmp, path.join(dir, key + '.wav'))
+void sweepSpeechCache(dir)
+} catch {
+// Cache is best-effort; synthesis result is already in hand.
+}
+}
+
+/** Evict expired entries, then oldest-first until under the size cap. Throttled per process. */
+async function sweepSpeechCache(dir: string): Promise<void> {
+const now = Date.now()
+if (now - lastCacheSweep < 60_000) return
+lastCacheSweep = now
+try {
+const names = (await readdir(dir)).filter((n) => n.endsWith('.wav'))
+const entries = await Promise.all(
+names.map(async (name) => {
+const info = await stat(path.join(dir, name)).catch(() => null)
+return info ? { name, size: info.size, mtimeMs: info.mtimeMs} : null
+}),
+)
+let total = 0
+const alive: { name: string; size: number; mtimeMs: number}[] = []
+for (const entry of entries) {
+if (!entry) continue
+if (now - entry.mtimeMs > SPEECH_CACHE_TTL_MS) {
+await rm(path.join(dir, entry.name), { force: true}).catch(() => {})
+} else {
+total += entry.size
+alive.push(entry)
+}
+}
+alive.sort((a, b) => a.mtimeMs - b.mtimeMs)
+for (const entry of alive) {
+if (total <= SPEECH_CACHE_MAX_BYTES) break
+await rm(path.join(dir, entry.name), { force: true}).catch(() => {})
+total -= entry.size
+}
+} catch {
+// ignore
+}
+}
+
+// ---------------------------------------------------------------------------
 // Synthesis
 // ---------------------------------------------------------------------------
 
@@ -379,12 +480,25 @@ adjacentToNext: true,
 })),
 )
 const groupTexts = groups.map((group) => joinSpeechTexts(group.map((idx) => texts[idx])))
+// B1: reuse the exact processed group WAV from preview when the group
+// (voice/rate/seed/member texts) matches; only cache misses synthesize.
+const groupKeys = groups.map((group) => speechCacheKey(settings, group.map((idx) => texts[idx].trim())))
+const cachedWavs = await Promise.all(groupKeys.map((key) => readSpeechCache(key)))
+const missIdx = groups.map((_, i) => i).filter((i) => !cachedWavs[i])
+const processedGroups: { wav: Buffer; durationSec: number; audio: PcmAudio}[] = new Array(groups.length)
+cachedWavs.forEach((wav, i) => {
+if (!wav) return
+const audio = parseWav(wav)
+processedGroups[i] = { wav, durationSec: frameCount(audio) / audio.sampleRate, audio}
+})
+if (missIdx.length) {
+const missTexts = missIdx.map((i) => groupTexts[i])
 const tmp = await mkdtemp(path.join(dir, 'speech-'))
 try {
-let groupWavs: Buffer[]
+let missWavs: Buffer[]
 if (!settings.voice.startsWith('qwen:')) {
-groupWavs = []
-for (const text of groupTexts) groupWavs.push(await mac(settings, text, path.join(tmp, 'voice.wav')))
+missWavs = []
+for (const text of missTexts) missWavs.push(await mac(settings, text, path.join(tmp, 'voice.wav')))
 } else {
 const voice = settings.voice.slice(5)
 if (!/^[\w-]{1,96}$/.test(voice)) throw Error('无效人物')
@@ -394,7 +508,7 @@ out = path.join(tmp, 'output')
 const tempo = Math.max(0.8, Math.min(1.2, settings.rate / 180))
 await writeFile(
 input,
-JSON.stringify(groupTexts.map((text, i) => ({ id: 'line' + i, text, voice, tempo, seed: SPEECH_SEED}))),
+JSON.stringify(missTexts.map((text, i) => ({ id: 'line' + i, text, voice, tempo, seed: SPEECH_SEED}))),
 )
 await run(path.join(root, 'voice'), ['batch', input, '--out', out], {
 cwd: root,
@@ -402,8 +516,8 @@ timeout: 2700000,
 maxBuffer: 8 * 1024 * 1024,
 })
 const manifest = JSON.parse(await readFile(path.join(out, 'manifest.json'), 'utf8'))
-groupWavs = await Promise.all(
-groupTexts.map(async (_, i) => {
+missWavs = await Promise.all(
+missTexts.map(async (_, i) => {
 const duration = manifest[i]?.duration
 if (!(duration > 0) || manifest[i].id!== 'line' + i) throw Error('配音清单异常')
 const wav = await readFile(path.join(out, voice, 'line' + i + '.wav'))
@@ -412,10 +526,21 @@ return wav
 }),
 )
 }
+await Promise.all(
+missIdx.map(async (groupIdx, i) => {
+const processed = processSpeechWav(missWavs[i])
+processedGroups[groupIdx] = processed
+await writeSpeechCache(groupKeys[groupIdx], processed.wav)
+}),
+)
+} finally {
+await rm(tmp, { recursive: true, force: true})
+}
+}
 
 const results: { wav: Buffer; duration: number}[] = new Array(texts.length)
 groups.forEach((group, groupIdx) => {
-const processed = processSpeechWav(groupWavs[groupIdx])
+const processed = processedGroups[groupIdx]
 if (group.length === 1) {
 results[group[0]] = { wav: processed.wav, duration: processed.durationSec}
 } else {
@@ -429,7 +554,4 @@ results[textIdx] = { wav: slices[sliceIdx].wav, duration: slices[sliceIdx].durat
 }
 })
 return results
-} finally {
-await rm(tmp, { recursive: true, force: true})
-}
 }

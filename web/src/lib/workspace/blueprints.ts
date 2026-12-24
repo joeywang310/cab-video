@@ -816,6 +816,7 @@ export function createNewProject(input: {
     },
     exports: [],
     createdAt: now,
+    revision: 0,
     updatedAt: now,
   }
 }

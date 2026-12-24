@@ -316,6 +316,8 @@ export const projectSchema = z.object({
     description: '',
   }),
   exports: z.array(exportRecordSchema).default([]),
+  /** Monotonic save revision for optimistic-concurrency checks (autosave vs export write-back). */
+  revision: z.number().int().min(0).default(0),
   createdAt: z.string(),
   updatedAt: z.string(),
 })

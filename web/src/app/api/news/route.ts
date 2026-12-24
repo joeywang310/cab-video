@@ -1,5 +1,4 @@
 import { after } from 'next/server'
-import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -7,52 +6,44 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
+import { cancelJob, createJob, getJob, jobDir, JobConflictError, startJob, type JobContext } from '@/lib/jobs'
 import { synthesize } from '@/lib/studio/speech'
-import { showSchema, check } from '@/lib/news/model'
+import { showSchema, check, type Show } from '@/lib/news/model'
 
-// Single local Mac worker. Keep the MP4 private and expire it after one hour.
-type Job = { id: string; owner: string; dir: string; progress: number; state: 'working' | 'ready' | 'failed' }
-const runtime = globalThis as typeof globalThis & { cabNewsJob?: Job }
+// Single local Mac worker. Export jobs persist on disk (see lib/jobs) and the
+// MP4 stays downloadable for one hour after finishing.
 const enabled = process.platform === 'darwin' && !process.env.VERCEL
 
-async function render(job: Job) {
+async function render(ctx: JobContext, show: Show) {
+  await writeFile(path.join(ctx.dir, 'show.json'), JSON.stringify(show))
+  ctx.setStage('preparing', '正在准备素材…')
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = execFile(
-        process.execPath,
-        ['--experimental-strip-types', 'scripts/render-news.mjs', job.dir],
-        { timeout: 3600000 },
-        (err) => (err ? reject(err) : resolve()),
-      )
-      child.stdout?.on('data', (chunk: string) => {
-        for (const match of String(chunk).matchAll(/progress (\d+)/g)) job.progress = Math.min(99, Number(match[1]))
-      })
-    })
-    job.state = 'ready'
-    job.progress = 100
-  } catch {
-    job.state = 'failed'
+    await ctx.runChild(['--experimental-strip-types', 'scripts/render-news.mjs', ctx.dir])
   } finally {
+    // Keep only episode.mp4 for download; drop staged media/bundle/inputs.
     await Promise.all(
       ['media', 'bundle', 'show.json'].map((name) =>
-        rm(path.join(/* turbopackIgnore: true */ job.dir, name), { recursive: true, force: true }),
+        rm(path.join(/* turbopackIgnore: true */ ctx.dir, name), { recursive: true, force: true }),
       ),
     )
-    setTimeout(() => {
-      if (runtime.cabNewsJob === job) delete runtime.cabNewsJob
-      void rm(job.dir, { recursive: true, force: true }).catch(() => {})
-    }, 3600000).unref()
   }
+  return { videoFile: 'episode.mp4' }
+}
+
+async function ownedJob(request: Request) {
+  const { userId } = await editorAccess()
+  const id = new URL(request.url).searchParams.get('id')
+  if (!enabled || !id) return null
+  const job = await getJob(id)
+  if (!job || job.kind !== 'news-export' || job.owner !== userId) return null
+  return job
 }
 
 export async function GET(request: Request) {
-  const { userId } = await editorAccess()
-  const url = new URL(request.url)
-  const job = runtime.cabNewsJob
-  if (!enabled || !job || job.owner !== userId || job.id !== url.searchParams.get('id'))
-    return new Response('导出任务不存在或已过期', { status: 404 })
-  if (job.state === 'ready' && url.searchParams.has('download')) {
-    const stream = createReadStream(path.join(job.dir, 'episode.mp4'))
+  const job = await ownedJob(request)
+  if (!job) return new Response('导出任务不存在或已过期', { status: 404 })
+  if (job.state === 'ready' && new URL(request.url).searchParams.has('download')) {
+    const stream = createReadStream(path.join(jobDir(job.id), 'episode.mp4'))
     return new Response(Readable.toWeb(stream) as ReadableStream, {
       headers: {
         'Content-Type': 'video/mp4',
@@ -61,8 +52,19 @@ export async function GET(request: Request) {
       },
     })
   }
-  return Response.json({ state: job.state, progress: job.progress }, { headers: { 'Cache-Control': 'no-store' } })
+  return Response.json(
+    { state: job.state, stage: job.stage, progress: job.progress, detail: job.detail, error: job.error },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }
+
+export async function DELETE(request: Request) {
+  const job = await ownedJob(request)
+  if (!job) return new Response('导出任务不存在或已过期', { status: 404 })
+  const cancelled = await cancelJob(job.id)
+  return Response.json({ state: cancelled?.state ?? job.state }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
 
 const body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('export'), show: showSchema }),
@@ -70,7 +72,8 @@ const body = z.discriminatedUnion('action', [
     action: z.literal('speech'),
     voice: showSchema.shape.voice.refine((v) => v !== 'off'),
     rate: showSchema.shape.rate,
-    texts: z.array(z.string().trim().min(1).max(100)).min(1).max(12),
+    // Whole-show batch so merge grouping matches export exactly (speech cache reuse).
+    texts: z.array(z.string().trim().min(1).max(100)).min(1).max(64),
   }),
 ])
 export async function POST(request: Request) {
@@ -82,30 +85,37 @@ export async function POST(request: Request) {
   const parsed = body.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return new Response('请检查新闻、配图与声音设置', { status: 400 })
   const data = parsed.data
-  const dir = await mkdtemp(path.join(tmpdir(), 'cab-news-'))
-  let keep = false
   try {
     if (data.action === 'speech') {
-      const audio = await synthesize(data, data.texts, dir)
-      const result = audio.map(({ wav, duration }) => ({
-        duration,
-        src: 'data:audio/wav;base64,' + wav.toString('base64'),
-      }))
-      return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
+      const dir = await mkdtemp(path.join(tmpdir(), 'cab-news-'))
+      try {
+        const audio = await synthesize(data, data.texts, dir)
+        const result = audio.map(({ wav, duration }) => ({
+          duration,
+          src: 'data:audio/wav;base64,' + wav.toString('base64'),
+        }))
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
     }
     const error = check(data.show)
     if (error) return new Response(error, { status: 400 })
-    await writeFile(path.join(dir, 'show.json'), JSON.stringify(data.show))
-    if (runtime.cabNewsJob?.state === 'working')
-      return new Response('本机正在导出另一条视频，请稍后重试', { status: 409 })
-    const job: Job = { id: crypto.randomUUID(), owner: userId, dir, progress: 0, state: 'working' }
-    runtime.cabNewsJob = job
-    after(() => render(job))
-    keep = true
+    let job
+    try {
+      job = await createJob({ kind: 'news-export', scope: 'news', owner: userId, idPrefix: 'news' })
+    } catch (err) {
+      if (err instanceof JobConflictError) return new Response(err.message, { status: 409 })
+      throw err
+    }
+    const show = data.show
+    after(() => startJob(job.id, (ctx) => render(ctx, show)))
     return Response.json({ id: job.id })
-  } catch {
-    return new Response('本地处理失败，请检查 Mac 语音和磁盘空间', { status: 500 })
-  } finally {
-    if (!keep) await rm(dir, { recursive: true, force: true })
+  } catch (err) {
+    console.error('News', err instanceof Error ? err.message.slice(0, 300) : 'failed')
+    return new Response(
+      err instanceof Error && err.message ? err.message.slice(0, 200) : '本地处理失败，请检查 Mac 语音和磁盘空间',
+      { status: 500 },
+    )
   }
 }

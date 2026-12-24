@@ -39,6 +39,7 @@ for (const [i, scene] of project.scenes.entries()) {
 }
 const lines = project.scenes.map((s) => s.text.trim()).filter(Boolean)
 if (project.voice !== 'off') {
+  console.log('stage voicing')
   const texts = [...new Set(lines)]
   const audio = await synthesize(project, texts, dir)
   for (const [i, result] of audio.entries()) {
@@ -50,6 +51,7 @@ if (project.voice !== 'off') {
     inputProps.sounds[soundKey(project, { text: texts[i] })] = { src: '/' + name, duration: result.duration }
   }
 }
+console.log('stage bundling')
 const serveUrl = await bundle({ entryPoint: path.resolve('src/lib/studio/root.tsx'), publicDir: assets })
 try {
   const options = {
@@ -58,12 +60,21 @@ try {
     browserExecutable: process.env.CAB_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   }
   const composition = await selectComposition({ ...options, id: 'Cab' })
+  console.log('stage rendering')
+  let last = -1
   await renderMedia({
     ...options,
     composition,
     codec: 'h264',
     concurrency: 3,
     outputLocation: path.join(dir, 'film.mp4'),
+    onProgress: ({ progress }) => {
+      const pct = Math.floor(progress * 100)
+      if (pct !== last) {
+        last = pct
+        console.log('progress', pct)
+      }
+    },
   })
 } finally {
   await rm(serveUrl, { recursive: true, force: true })

@@ -207,6 +207,17 @@ groups.pop()
 return groups
 }
 
+/**
+ * Filter full-project speech groups down to those containing at least one
+ * requested candidate index. Keeping the full-project group boundaries ensures
+ * single-block re-synthesis writes the exact same group signature that a full
+ * export expects, preventing redundant re-synthesis on export.
+ */
+export function selectSpeechGroups(groups: number[][], targetIndices: ReadonlySet<number> | null): number[][] {
+  if (!targetIndices) return groups
+  return groups.filter((group) => group.some((idx) => targetIndices.has(idx)))
+}
+
 /** Join lines for one synthesis pass, adding a clause pause where punctuation is missing. */
 export function joinSpeechTexts(texts: string[]): string {
 let joined = ''

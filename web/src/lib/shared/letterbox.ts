@@ -54,6 +54,81 @@ export function containRect(
   return { ...FULL_BOX }
 }
 
+export type CalloutBoxRect = {
+  /** Container-space percentage bounds for the callout outline. */
+  leftPct: number
+  topPct: number
+  widthPct: number
+  heightPct: number
+  /** Whether the floating pill label fits cleanly above the box. */
+  labelAbove: boolean
+  /** Align the pill label to the right edge when the box sits on the right side. */
+  labelAlignRight: boolean
+}
+
+/**
+ * Compute an image-space callout box mapped into container-space percentages.
+ *
+ * When explicit `focusWidth`/`focusHeight` (0..100 image-space percent) are
+ * supplied, they are used directly. Otherwise dimensions are derived from
+ * `focusRadius` with edge-aware clamping: a focus near the left or right edge
+ * (e.g. `focusX=83` on the right column of a 3-column diagram) hugs that
+ * column instead of overflowing across into the middle panel.
+ */
+export function calloutBoxRect(input: {
+  contain: ContainRect
+  focusX: number
+  focusY: number
+  focusRadius: number
+  focusWidth?: number | null
+  focusHeight?: number | null
+}): CalloutBoxRect {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+  const fx = clamp(input.focusX, 0, 100)
+  const fy = clamp(input.focusY, 0, 100)
+  const r = clamp(input.focusRadius || 18, 8, 45)
+
+  let imgW: number
+  if (typeof input.focusWidth === 'number' && Number.isFinite(input.focusWidth)) {
+    imgW = clamp(input.focusWidth, 8, 96)
+  } else {
+    imgW = clamp(r * 1.45, 14, 84)
+    const edgeDistX = Math.min(fx, 100 - fx)
+    if (edgeDistX >= 8) {
+      imgW = Math.min(imgW, Math.max(18, edgeDistX * 2.02))
+    }
+  }
+
+  let imgH: number
+  if (typeof input.focusHeight === 'number' && Number.isFinite(input.focusHeight)) {
+    imgH = clamp(input.focusHeight, 8, 96)
+  } else {
+    imgH = clamp(r * 1.95, 16, 90)
+    const edgeDistY = Math.min(fy, 100 - fy)
+    if (edgeDistY >= 8) {
+      imgH = Math.min(imgH, Math.max(20, edgeDistY * 2.02))
+    }
+  }
+
+  const imgLeft = clamp(fx - imgW / 2, 1, Math.max(1, 99 - imgW))
+  const imgTop = clamp(fy - imgH / 2, 1, Math.max(1, 99 - imgH))
+
+  const { contain } = input
+  const leftPct = contain.leftPct + (imgLeft / 100) * contain.widthPct
+  const topPct = contain.topPct + (imgTop / 100) * contain.heightPct
+  const widthPct = (imgW / 100) * contain.widthPct
+  const heightPct = (imgH / 100) * contain.heightPct
+
+  return {
+    leftPct,
+    topPct,
+    widthPct,
+    heightPct,
+    labelAbove: topPct > 14,
+    labelAlignRight: leftPct + widthPct > 75 && leftPct > 25,
+  }
+}
+
 /** Image-space point (0..100 %) → box-space point (0..100 %). */
 export function mapImagePointToBox(
   xPct: number,

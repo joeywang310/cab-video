@@ -75,3 +75,23 @@ export function parseJobChildLine(line: string): JobChildLine {
   }
   return { type: 'ignore' }
 }
+
+/** Human-readable default status detail when a child process switches stages or finishes. */
+export function defaultJobDetail(stage: JobStage, progress?: number | null): string {
+  switch (stage) {
+    case 'queued':
+      return '正在排队等待渲染资源…'
+    case 'preparing':
+      return '正在准备素材与工程快照…'
+    case 'voicing':
+      return '正在合成缺失配音…'
+    case 'bundling':
+      return '正在打包 Remotion 合成环境…'
+    case 'cover':
+      return '正在渲染封面 PNG…'
+    case 'rendering':
+      return typeof progress === 'number' ? `正在渲染视频帧 (${clampJobProgress(progress)}%)…` : '正在渲染成片视频…'
+    case 'done':
+      return '导出已完成'
+  }
+}

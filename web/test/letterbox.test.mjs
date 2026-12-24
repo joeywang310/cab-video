@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  calloutBoxRect,
   containRect,
   imageSizeFromBytes,
   imageSizeFromDataUrl,
@@ -75,4 +76,25 @@ test('imageSizeFromDataUrl decodes the header prefix', () => {
   assert.deepEqual(imageSizeFromDataUrl(url), { width: 800, height: 600 })
   assert.equal(imageSizeFromDataUrl('https://example.com/x.png'), null)
   assert.equal(imageSizeFromDataUrl('data:image/png;base64,!!!'), null)
+})
+
+test('calloutBoxRect hugs edge columns instead of bleeding across adjacent panels', () => {
+  const contain = containRect(952, 680, 1920, 1080)
+  // Right column of a 3-column diagram (x=83%, r=28%): should stay in right third (~64%-99%) and align label right.
+  const rightCol = calloutBoxRect({ contain, focusX: 83, focusY: 50, focusRadius: 28 })
+  assert.ok(rightCol.leftPct >= 63, `expected right column left >= 63%, got ${rightCol.leftPct}`)
+  assert.ok(rightCol.leftPct + rightCol.widthPct <= 99.5)
+  assert.equal(rightCol.labelAlignRight, true)
+
+  // Explicit focusWidth/focusHeight overrides radius heuristics cleanly.
+  const explicit = calloutBoxRect({
+    contain,
+    focusX: 82,
+    focusY: 52,
+    focusRadius: 18,
+    focusWidth: 30,
+    focusHeight: 62,
+  })
+  assert.ok(Math.abs(explicit.widthPct - 30) < 0.1)
+  assert.ok(Math.abs(explicit.heightPct - (62 / 100) * contain.heightPct) < 0.2)
 })

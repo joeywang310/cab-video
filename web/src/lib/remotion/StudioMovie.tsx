@@ -21,7 +21,7 @@ import {
   type SceneBlock,
   type VideoProject,
 } from '../workspace/schema'
-import { containRect } from '../shared/letterbox'
+import { calloutBoxRect, containRect } from '../shared/letterbox'
 import { splitCaptionLine, weightedCaptionSpans } from '../shared/captions'
 
 export type StudioMovieProps = {
@@ -392,15 +392,27 @@ function AssetFrame({
 
   const mappedFocusX = imgLeftPct + ((block.focusX ?? 50) / 100) * imgWidthPct
   const mappedFocusY = imgTopPct + ((block.focusY ?? 50) / 100) * imgHeightPct
-  const mappedRx = (rPct / 100) * imgWidthPct
-  const mappedRy = (rPct / 100) * imgHeightPct
+  // Keep spotlight cutout circular in screen pixels instead of squashing into an oval
+  const boxAspect = frameWidth > 0 && height > 0 ? frameWidth / height : 1
+  const spotBase = (rPct / 100) * Math.min(imgWidthPct, imgHeightPct / boxAspect)
+  const mappedRx = spotBase
+  const mappedRy = spotBase * boxAspect
 
   // Compute callout box bounds mapped onto the actual rendered image area
-  const boxW = Math.min(imgWidthPct * 0.96, Math.max(14, mappedRx * 2.1))
-  const boxH = Math.min(imgHeightPct * 0.96, Math.max(14, mappedRy * 1.75))
-  const boxLeft = Math.max(imgLeftPct + 1, Math.min(imgLeftPct + imgWidthPct - boxW - 1, mappedFocusX - boxW / 2))
-  const boxTop = Math.max(imgTopPct + 1, Math.min(imgTopPct + imgHeightPct - boxH - 1, mappedFocusY - boxH / 2))
-  const labelAbove = boxTop > 14
+  const callout = calloutBoxRect({
+    contain,
+    focusX: block.focusX ?? 50,
+    focusY: block.focusY ?? 50,
+    focusRadius: rPct,
+    focusWidth: block.focusWidth,
+    focusHeight: block.focusHeight,
+  })
+  const boxW = callout.widthPct
+  const boxH = callout.heightPct
+  const boxLeft = callout.leftPct
+  const boxTop = callout.topPct
+  const labelAbove = callout.labelAbove
+  const labelAlignRight = callout.labelAlignRight
 
   return (
     <div
@@ -466,7 +478,7 @@ function AssetFrame({
               <div
                 style={{
                   position: 'absolute',
-                  left: 10,
+                  ...(labelAlignRight ? { right: 10 } : { left: 10 }),
                   ...(labelAbove ? { bottom: 'calc(100% + 10px)' } : { top: 'calc(100% + 10px)' }),
                   padding: '6px 14px',
                   borderRadius: 10,

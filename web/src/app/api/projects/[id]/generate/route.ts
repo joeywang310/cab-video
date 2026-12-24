@@ -5,7 +5,7 @@ import { editorAccess } from '@/lib/access'
 import { extractJsonObject, generateAiMultimodal, generateAiText, looksTruncatedJson } from '@/lib/workspace/ai'
 import { WORKFLOWS } from '@/lib/workspace/blueprints'
 import { buildMotionManualPrompt, sanitizeChoreographyBlocks } from '@/lib/workspace/motion-registry'
-import { applyPronunciation } from '@/lib/workspace/pronunciation'
+import { reconcileSpokenText } from '@/lib/workspace/pronunciation'
 import {
   annotationStyleSchema,
   benchmarkRowSchema,
@@ -104,6 +104,8 @@ const aiBlockSchema = z.object({
   focusX: z.number().min(0).max(100).optional(),
   focusY: z.number().min(0).max(100).optional(),
   focusRadius: z.number().min(8).max(45).optional(),
+  focusWidth: z.number().min(8).max(96).optional(),
+  focusHeight: z.number().min(8).max(96).optional(),
   showPointer: z.boolean().optional(),
   annotationStyle: annotationStyleSchema.optional(),
   calloutLabel: z.string().max(32).optional(),
@@ -142,6 +144,8 @@ const choreographBlockSchema = z.object({
   focusX: z.number().min(0).max(100).optional(),
   focusY: z.number().min(0).max(100).optional(),
   focusRadius: z.number().min(8).max(45).optional(),
+  focusWidth: z.number().min(8).max(96).optional(),
+  focusHeight: z.number().min(8).max(96).optional(),
   showPointer: z.boolean().optional(),
   annotationStyle: annotationStyleSchema.optional(),
   calloutLabel: z.string().max(32).optional(),
@@ -330,6 +334,8 @@ ${motionManual}
       "focusX": 50,
       "focusY": 50,
       "focusRadius": 18,
+      "focusWidth": 32,
+      "focusHeight": 58,
       "mediaFit": "auto | contain | cover",
       "motionReason": "必填！20~60字中文，说明你看到画面后为何选这个积木与镜头动作",
       "stats": [{"label":"指标名","value":"3 秒","detail":"极简说明","accent":true}],
@@ -422,7 +428,7 @@ ${motionManual}
       const scriptSummary = project.blocks.map((b, i) => `${i + 1}. [${b.type}] ${b.headline}：${b.text}`).join('\n')
       const raw = await generateAiText({
         providerId,
-        system: `你是爆款科技短视频运营总监。根据完整分镜脚本，生成高点击率封面文案与发布信息包。
+        system: `你是爆款科技短视频运营总监。根据完整分镜脚本，生成高点击率封面文案与发布信息包。严守事实，禁止反向夸大（例如原文强调“本地离线/零上云”时，标题不得出现“上云”）。
 严格返回 JSON：
 {
   "coverTitle": "14字内大字封面主标题，有冲击力",
@@ -460,7 +466,7 @@ ${motionManual}
 
 ${motionManual}
 
-现在请只重写指定的一块分镜，保持上下文连贯。严格返回增量 patch JSON 对象：只包含需要修改的字段，未修改的字段不要返回（可用字段：type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。改口播时必须同时返回 text 与 spokenText，spokenText 必须将所有数字/小数/英文缩写转为中文口播读法。mood/tempo 默认全片统一（不要逐块差异化语速，逐块跳变会让配音像拼接）；只有该块确实需要情绪/语速变化时才填 voiceOverride: true 并给出 mood/tempo，其余情况不要填 voiceOverride。`,
+现在请只重写指定的一块分镜，保持上下文连贯。严格返回增量 patch JSON 对象：只包含需要修改的字段，未修改的字段不要返回（可用字段：type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, focusWidth, focusHeight, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。改口播时必须同时返回 text 与 spokenText，spokenText 只允许替换数字/小数/英文缩写读法，严禁增删汉字或改写标点结构。mood/tempo 默认全片统一（不要逐块差异化语速，逐块跳变会让配音像拼接）；只有该块确实需要情绪/语速变化时才填 voiceOverride: true 并给出 mood/tempo，其余块不要填 voiceOverride。`,
         userText: JSON.stringify({
           projectTitle: project.title,
           aspect: project.aspect,
@@ -487,13 +493,11 @@ ${motionManual}
             tempo: rewritten.tempo ?? b.tempo,
             voiceOverride: rewritten.voiceOverride ?? b.voiceOverride,
             pauseMs: rewritten.pauseMs ?? MOOD_PAUSE_DEFAULTS[resolvedMood] ?? b.pauseMs,
-            spokenText:
-              rewritten.spokenText?.trim() ||
-              (rewritten.text
-                ? project.voiceConfig.autoPronunciation
-                  ? applyPronunciation(rewritten.text)
-                  : rewritten.text
-                : b.spokenText),
+            spokenText: rewritten.text
+              ? reconcileSpokenText(rewritten.text, rewritten.spokenText, project.voiceConfig.autoPronunciation)
+              : rewritten.spokenText
+                ? reconcileSpokenText(b.text, rewritten.spokenText, project.voiceConfig.autoPronunciation)
+                : b.spokenText,
             assetId:
               rewritten.assetId === undefined
                 ? b.assetId
@@ -535,8 +539,8 @@ ${motionManual}
       "headline": "画面大标题（22字内）",
       "emphasis": "核心数字或关键词（14字内）",
       "note": "补充说明（45字内）",
-      "text": "画面字幕口播（20~55字）",
-      "spokenText": "必填！TTS 朗读专用文本（所有数字、小数、百分比转中文读法，英文缩写拆开）",
+      "text": "画面字幕口播（9:16竖屏严格18~34字，16:9横屏24~44字）",
+      "spokenText": "必填！与text逐句严格一致，只替换数字/小数/百分比与英文缩写读法，严禁增删汉字或改写标点",
       "speakerSide": "left 或 right",
       "mood": "natural | wonder | spark | hush | tender",
       "strength": 0.75,
@@ -551,6 +555,8 @@ ${motionManual}
       "focusX": 50,
       "focusY": 50,
       "focusRadius": 18,
+      "focusWidth": 32,
+      "focusHeight": 58,
       "mediaFit": "auto | contain | cover",
       "motionReason": "必填！简短说明为何选择此积木与镜头动作",
       "stats": [{"label":"指标名","value":"3 秒","detail":"简短说明","accent":true}],
@@ -569,10 +575,10 @@ ${motionManual}
     }
   ],
   "packaging": {
-    "coverTitle": "14字内封面大字",
+    "coverTitle": "14字内封面大字（严守原文事实）",
     "coverSubtitle": "18字内卖点副标",
     "coverBadge": "6字内角标",
-    "titleOptions": ["备选标题1", "备选标题2", "备选标题3"],
+    "titleOptions": ["备选标题1（严守事实不反向夸大）", "备选标题2", "备选标题3"],
     "hashtags": ["#AI骚操作", "#人工智能", "#效率工具"],
     "description": "100字内发布简介"
   }
@@ -595,9 +601,7 @@ ${motionManual}
       const resolvedAssetId = item.assetId && validAssetIds.has(item.assetId) ? item.assetId : ''
       const resolvedType = blueprint.allowedBlocks.includes(item.type) ? item.type : 'spotlight'
       const resolvedAnnotation = item.annotationStyle ?? (item.showPointer ? 'callout' : 'none')
-      const spokenText =
-        item.spokenText?.trim() ||
-        (project.voiceConfig.autoPronunciation ? applyPronunciation(item.text) : item.text)
+      const spokenText = reconcileSpokenText(item.text, item.spokenText, project.voiceConfig.autoPronunciation)
       return createBlock({
         ...item,
         type: resolvedType,

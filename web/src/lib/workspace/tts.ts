@@ -10,6 +10,7 @@ import {
   joinSpeechTexts,
   planSpeechGroups,
   processSpeechWav,
+  selectSpeechGroups,
   speechWeight,
   splitSpeechAudio,
   voiceStudioRevision,
@@ -177,8 +178,8 @@ export async function synthesizeProjectBlocks(
   const defaultTempo = project.voiceConfig.defaultTempo || 1.04
 
   const candidates: Candidate[] = []
+  const targetCandidateIndices = targetSet ? new Set<number>() : null
   project.blocks.forEach((block, index) => {
-    if (targetSet && !targetSet.has(block.id)) return
     const rawText = block.text.trim()
     if (!rawText) return
     const voice = resolveBlockVoice(project, block)
@@ -195,6 +196,9 @@ export async function synthesizeProjectBlocks(
       0.8,
       Math.min(1.2, override ? block.tempo || defaultTempo : defaultTempo),
     )
+    if (targetSet?.has(block.id)) {
+      targetCandidateIndices!.add(candidates.length)
+    }
     candidates.push({
       block,
       index,
@@ -211,9 +215,10 @@ export async function synthesizeProjectBlocks(
     })
   })
 
-  // Group short blocks into compatible neighbours (same voice/mood/tempo/seed,
-  // physically adjacent in the project) for one continuous synthesis pass.
-  const groupPlans = planSpeechGroups(
+  // Group short blocks across the full project first, then filter to groups
+  // touched by `blockIds`. That keeps single-block re-synthesis signatures
+  // aligned with full-project exports so exports don't re-synthesize the group.
+  const allGroupPlans = planSpeechGroups(
     candidates.map((candidate, i) => ({
       weight: speechWeight(candidate.spokenText),
       chars: candidate.spokenText.length,
@@ -221,6 +226,7 @@ export async function synthesizeProjectBlocks(
       adjacentToNext: i + 1 < candidates.length && candidates[i + 1].index === candidate.index + 1,
     })),
   )
+  const groupPlans = selectSpeechGroups(allGroupPlans, targetCandidateIndices)
   const revisionByVoice = new Map<string, string>()
   const revisionFor = (voice: string) => {
     let revision = revisionByVoice.get(voice)

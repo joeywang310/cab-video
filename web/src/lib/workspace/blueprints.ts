@@ -122,8 +122,8 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
    - 中间 4~6 块：按内容灵活组合 compare（传统 vs AI 骚操作）、prompt（展示核心提示词或终端命令，填 code 和 codeTitle）、screencast（如果有视频素材就绑定其 assetId）、spotlight（如果有截图素材就绑定其 assetId 并提炼 emphasis）、benchmark（如果有对比数据就填 benchmarks）。
    - 最后 1 块 type="outro"：给一句客观的局限性/避坑提醒 + 引导评论互动。
 3. 每一块必须同时写：
-   - text：画面字幕，20~55字，口语化、有网感。
-   - spokenText：必填！专门给中文 TTS 朗读的文本，把所有阿拉伯数字/小数/百分比写成中文口语读法、英文缩写拆开或转自然读音（例如 "1,113块" 写成 "一千一百一十三块"，"1.882" 写成 "一点八八二"，"MCP" 写成 "M C P"），不得留空。
+   - text：画面字幕，口语化、有网感、节奏短平快（9:16 竖屏严格 18~34 字/块、约 5~7 秒；16:9 横屏 24~44 字/块）；各块信息不重复，清单里讲完的避坑点不要在 outro 里重复展开。
+   - spokenText：必填！只允许把 text 里的阿拉伯数字/小数/百分比和英文缩写替换成中文口播读法（例如 "1,113块"→"一千一百一十三块"、"USB-C"→"U S B C"、"MCP"→"M C P"），严禁增删汉字、严禁改写句子或增减逗号标点，必须与 text 逐句严格对应。
    - mood / tempo：默认全片统一（mood 用 natural、tempo 用 1.04），不要逐块差异化——逐块跳变语气语速会让配音像拼接。只有个别块确实需要情绪或语速变化时，才给该块填 voiceOverride: true 并指定 mood（spark/wonder/hush/tender）与 tempo，其余块不要填 voiceOverride。
    - pauseMs：按节奏给句尾停顿（hook 紧凑 140~180ms，数据/揭秘 240~320ms，结尾 340~450ms）。
    - cameraMotion：绑定了图片素材时必选！需要特写局部细节选 focus-zoom（并填 focusX/focusY 0~100 坐标与 focusZoom 1.25~1.7），氛围展示选 zoom-in 或 zoom-out，宽图横移选 pan，纯录屏选 none。
@@ -398,7 +398,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
 要求：
 1. 严守事实：只依据用户提供的材料，明确标注估算与消息来源，不编造数字。
 2. 合理分配块类型：开场用 hook 点出今天最重磅的看点；关键数据对比用 benchmark；配图细节解读用 spotlight（并绑定对应 assetId）；技术差异用 compare；结尾用 outro。
-3. 每块必须给出画面字幕 text（20~55字）和必填的 TTS 专用读音 spokenText（把所有数字、小数、百分比与英文缩写转成中文顺口读法，不可留空）。
+3. 每块必须给出画面字幕 text（9:16 竖屏 18~34 字、16:9 横屏 24~44 字）和必填的 TTS 专用读音 spokenText（只替换数字/小数/百分比与英文缩写读法，严禁增删汉字或改写标点结构）。
 4. mood / tempo 默认全片统一（natural / 1.04），不要逐块差异化语速；只有个别块确实需要变化时才填 voiceOverride: true 并指定 mood 与 tempo。停顿 pauseMs 按节奏给（hook 紧凑 140~180ms，数据/揭秘 240~320ms，结尾 340~450ms），并为绑定图片的镜头指定合理的 cameraMotion（focus-zoom / zoom-in / zoom-out / pan / none）。`,
     createStarterBlocks: () => [
       {
@@ -576,7 +576,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
 要求：
 1. 开场用 hook 抛话题，随后用 4~6 块 dialogue 交替对话，中间可穿插 1~2 块 prompt 或 spotlight 展示干货证据，最后 outro 收尾。
 2. 对话短平快，每句 15~42 字，自然有停顿（pauseMs 设为 120~240ms）。mood / tempo 默认全片统一（natural / 1.04），不要逐句差异化语气语速——双人音色本身已有区分，逐句跳变只会像拼接；只有个别句确实需要情绪变化时才填 voiceOverride: true 并指定 mood 与 tempo。
-3. 每块必须同时给出字幕 text 和必填的 TTS 朗读文本 spokenText（数字与英文缩写全部写成中文口语读法）。绑定图片时指定 cameraMotion。`,
+3. 每块必须同时给出字幕 text 和必填的 TTS 朗读文本 spokenText（只替换数字与英文缩写读法，严禁增删汉字或改写标点结构）。绑定图片时指定 cameraMotion。`,
     createStarterBlocks: () => [
       {
         id: 'blk_dlg_1',
@@ -797,7 +797,7 @@ export function createNewProject(input: {
       secondaryVoice: input.secondaryVoice || 'qwen:peach',
       primaryName: '小柚',
       secondaryName: '阿桃',
-      defaultTempo: 1.05,
+      defaultTempo: 1.08,
       bgmEnabled: true,
       bgmVolume: 0.14,
       sfxEnabled: true,

@@ -185,6 +185,9 @@ export const blockSchema = z.object({
   focusX: z.number().min(0).max(100).default(50),
   focusY: z.number().min(0).max(100).default(50),
   focusRadius: z.number().min(8).max(45).default(18),
+  /** Optional explicit callout box width/height in image-space percent (overrides focusRadius aspect) */
+  focusWidth: z.number().min(8).max(96).optional(),
+  focusHeight: z.number().min(8).max(96).optional(),
   showPointer: z.boolean().default(false),
   annotationStyle: annotationStyleSchema.default('none'),
   calloutLabel: z.string().max(32).default(''),

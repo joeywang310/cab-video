@@ -343,9 +343,9 @@ ${blockLines.join('\n')}
 ${actionLines.join('\n')}
 
 【三、多模态导演编排原则】
-1. 看图决策，不盲选：请真实观察随请求附带的每一张图片（它的构图、文字大小、模块布局）再决定：它适合放在哪一块？应该用 L0 稳态全景、L1 全景轻标注框（给出精确到你看到的像素位置的 focusX/focusY/focusRadius 和 calloutLabel），还是真的需要 L3 放大？
+1. 看图决策，不盲选：请真实观察随请求附带的每一张图片（它的构图、文字大小、模块布局）再决定：它适合放在哪一块？在 9:16 竖屏下，如果是左右对比类 16:9 宽图且文字密集，优先改用原生 compare / pipeline 矢量积木来画（清晰度高出很多），不必强塞两张宽图；若确实要展示 16:9 图解，请把该块口播压短在 20~30 字以内，并优先使用 L1 全景轻标注框（给出精确到目标模块边缘的 focusX/focusY 与 focusWidth/focusHeight 百分比宽高，避免跨列误框），或在字极小时用 L3-轻推镜放大。
 2. 动作要服务于台词，切忌“为了动而动”：如果口播在讲整体架构或四象限全貌，选 L0 稳态全景最舒服；如果口播在讲图里某个具体模块（例如架构图右侧的流式解码模块），用 L1 全景轻标注框（不压暗、不裁切）通常远比 L3 聚光灯压暗挖洞更高级；只有当文字太小不放大根本看不清时，才用 L3 推镜放大。
-3. 节奏穿插：避免连续 2 块使用同一种积木（尤其是避免连续出现多块 prompt 命令行），让全片在指标墙、对比卡、图解、代码、流程图、声波、柱状图、清单之间自然交替。
+3. 节奏穿插与去重：避免连续 2 块使用同一种积木（尤其是避免连续出现多块 prompt 或连续多块 spotlight 静图），让全片在指标墙、对比卡、图解、代码、流程图、声波、柱状图、清单之间自然交替；相邻块不得重复讲解同一个要点。
 4. 写明选型理由：每块必须填写一句简短中文 \`motionReason\`（例如：“四象限海报文字密集，用 L0 稳态全景完整展示，避免裁切” 或 “口播讲右侧 MTP 流式解码，用 L1 轻标注框指出右侧区域同时保留完整链路”），方便人工复盘与微调。`
 }
 
@@ -378,6 +378,12 @@ export function sanitizeChoreographyBlocks(
       next.focusX = Math.max(0, Math.min(100, Math.round(next.focusX)))
       next.focusY = Math.max(0, Math.min(100, Math.round(next.focusY)))
       next.focusRadius = Math.max(8, Math.min(45, Math.round(next.focusRadius)))
+      if (typeof next.focusWidth === 'number') {
+        next.focusWidth = Math.max(8, Math.min(96, Math.round(next.focusWidth)))
+      }
+      if (typeof next.focusHeight === 'number') {
+        next.focusHeight = Math.max(8, Math.min(96, Math.round(next.focusHeight)))
+      }
       next.focusZoom = Math.max(1, Math.min(2.4, Number(next.focusZoom.toFixed(2))))
     }
 

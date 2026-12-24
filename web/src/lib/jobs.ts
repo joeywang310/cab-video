@@ -4,6 +4,7 @@ import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   clampJobProgress,
+  defaultJobDetail,
   isActiveJobState,
   isExpiredJob,
   isValidJobId,
@@ -311,10 +312,12 @@ function makeContext(live: LiveJob): JobContext {
             if (parsed.type === 'stage') {
               live.record.stage = parsed.stage
               live.record.progress = null
+              live.record.detail = defaultJobDetail(parsed.stage)
               touch()
             } else if (parsed.type === 'progress') {
               live.record.stage = 'rendering'
               live.record.progress = parsed.progress
+              live.record.detail = defaultJobDetail('rendering', parsed.progress)
               touch()
             }
           }
@@ -427,6 +430,8 @@ async function finish(live: LiveJob, state: 'ready' | 'failed' | 'cancelled') {
   live.record.state = state
   live.record.stage = state === 'ready' ? 'done' : live.record.stage
   live.record.progress = state === 'ready' ? 100 : live.record.progress
+  live.record.detail =
+    state === 'ready' ? defaultJobDetail('done') : state === 'cancelled' ? '导出已取消' : undefined
   live.record.finishedAt = new Date().toISOString()
   live.record.updatedAt = live.record.finishedAt
   if (live.persistTimer) {

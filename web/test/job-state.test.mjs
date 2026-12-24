@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   clampJobProgress,
+  defaultJobDetail,
   isActiveJobState,
   isExpiredJob,
   isTerminalJobState,
@@ -60,4 +61,10 @@ test('parseJobChildLine reads the render-script protocol', () => {
   assert.deepEqual(parseJobChildLine('progress 140'), { type: 'progress', progress: 100 })
   assert.deepEqual(parseJobChildLine('stage unknown'), { type: 'ignore' })
   assert.deepEqual(parseJobChildLine('some remotion log line'), { type: 'ignore' })
+})
+
+test('defaultJobDetail returns accurate Chinese status per stage', () => {
+  assert.match(defaultJobDetail('cover'), /封面/)
+  assert.match(defaultJobDetail('rendering', 74), /74%/)
+  assert.match(defaultJobDetail('done'), /完成/)
 })

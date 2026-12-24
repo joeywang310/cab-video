@@ -15,6 +15,7 @@ import {
   parseWav,
   planSpeechGroups,
   processSpeechWav,
+  selectSpeechGroups,
   speechWeight,
   splitSpeechAudio,
   voiceStudioRevision,
@@ -108,6 +109,15 @@ test('planSpeechGroups merges short lines into compatible neighbours', () => {
   // Trailing short singleton merges backward.
   assert.deepEqual(planSpeechGroups([item(30), item(3)]), [[0, 1]])
   assert.deepEqual(planSpeechGroups([]), [])
+})
+
+test('selectSpeechGroups keeps full-project group boundaries for single-block re-synthesis', () => {
+  const groups = [[0, 1], [2], [3, 4]]
+  assert.deepEqual(selectSpeechGroups(groups, null), groups)
+  assert.deepEqual(selectSpeechGroups(groups, new Set([0])), [[0, 1]])
+  assert.deepEqual(selectSpeechGroups(groups, new Set([4])), [[3, 4]])
+  assert.deepEqual(selectSpeechGroups(groups, new Set([1, 2])), [[0, 1], [2]])
+  assert.deepEqual(selectSpeechGroups(groups, new Set()), [])
 })
 
 test('joinSpeechTexts adds a clause pause where punctuation is missing', () => {

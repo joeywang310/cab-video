@@ -1,8 +1,16 @@
 import { execFile} from 'node:child_process'
-import { createHash} from 'node:crypto'
+import { readFileSync, readdirSync, statSync} from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
 import { promisify} from 'node:util'
 import path from 'node:path'
+// Explicit `.ts` extension: render scripts load this file directly under
+// --experimental-strip-types, which cannot resolve extensionless imports.
+import {
+composeVoiceRevision,
+shortHash,
+speechSignature,
+VOICE_STUDIO_REVISION_PLACEHOLDER,
+} from '../shared/signature.ts'
 const run = promisify(execFile)
 type Settings = { voice: string; rate: number}
 
@@ -12,7 +20,8 @@ type Settings = { voice: string; rate: number}
 * short-line merge/split). The workspace pipeline imports the WAV helpers
 * from here because this module is also loaded directly by the Node render
 * scripts (`--experimental-strip-types`), which cannot resolve extensionless
-* relative imports — keep this file free of relative imports.
+* relative imports — any relative import here must carry its `.ts` extension
+* and point at a pure shared module.
 *
 * Consistency defaults (A1): one voice, one tempo (from `rate`), one seed for
 * the whole project. Per-line mood/tempo variation is what made adjacent
@@ -28,6 +37,114 @@ export const SHORT_LINE_WEIGHT = 10
 const MIN_GROUP_WEIGHT = 14
 const MAX_GROUP_LINES = 3
 const MAX_GROUP_CHARS = 240
+
+// ---------------------------------------------------------------------------
+// Voice Studio location + revision (C3: single source, cache invalidation)
+// ---------------------------------------------------------------------------
+
+/**
+ * Embedded voice-studio copy. cwd is web/ for the Next server and the render
+ * scripts alike, so the copy is always `../voice-studio` unless overridden.
+ * It is a synced snapshot of the standalone joeywang310/voice-studio repo —
+ * see docs/voice-studio-sync.md before editing anything inside it.
+ */
+export function voiceStudioRoot(): string {
+  return process.env.CAB_VOICE_STUDIO_DIR
+    ? path.resolve(process.env.CAB_VOICE_STUDIO_DIR)
+    : path.resolve('../voice-studio')
+}
+
+const revisionCache = new Map<string, { stamp: string; revision: string }>()
+
+function fileStamp(file: string): string {
+  try {
+    const info = statSync(file)
+    return `${info.mtimeMs}:${info.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+function readJsonSafe(file: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Stable revision of everything outside this repo that changes how a voice
+ * sounds: voice-studio package version + installed model directory identity
+ * + a hash of the character profile (`audio/characters/<id>/profile.json`
+ * and its speaker vector, or the `voices.json` entry for built-in voices).
+ * Folded into every speech signature/cache key, so retraining a character
+ * or swapping weights re-synthesizes instead of reusing stale audio.
+ *
+ * Never derived from the current time: unchanged files give an unchanged
+ * revision. Unreadable pieces degrade to explicit markers; a wholly
+ * uninspectable copy yields VOICE_STUDIO_REVISION_PLACEHOLDER. Results are
+ * cached per voice and re-read when a relevant file's mtime/size changes,
+ * so retraining while the server runs is picked up on the next synthesis.
+ */
+export function voiceStudioRevision(voice: string): string {
+  if (!voice.startsWith('qwen:')) return 'mac-say'
+  const speakerId = voice.slice(5)
+  if (!/^[\w-]{1,96}$/.test(speakerId)) return VOICE_STUDIO_REVISION_PLACEHOLDER
+  const root = voiceStudioRoot()
+  const dataHome = process.env.VOICE_STUDIO_HOME
+    ? path.resolve(process.env.VOICE_STUDIO_HOME)
+    : path.join(root, 'audio')
+  const characterDir = path.join(dataHome, 'characters', speakerId)
+  const profileFile = path.join(characterDir, 'profile.json')
+  const speakerFile = path.join(characterDir, 'speaker.npy')
+  const packageFile = path.join(root, 'package.json')
+  const voicesFile = path.join(root, 'voices.json')
+  const modelsDir = path.join(root, 'models')
+  let modelId: string | null = null
+  try {
+    const models = readdirSync(modelsDir).filter((name) => !name.startsWith('.')).sort()
+    modelId = models.length ? models.join('+') : null
+  } catch {
+    modelId = null
+  }
+  const stamp = [
+    fileStamp(packageFile),
+    fileStamp(profileFile),
+    fileStamp(speakerFile),
+    fileStamp(voicesFile),
+    modelId ?? 'no-model',
+  ].join('|')
+  const cached = revisionCache.get(speakerId)
+  if (cached && cached.stamp === stamp) return cached.revision
+
+  const packageVersion = readJsonSafe(packageFile)?.version
+  let profileHash: string | null = null
+  try {
+    const profile = readFileSync(profileFile)
+    let speaker: Buffer = Buffer.alloc(0)
+    try {
+      speaker = readFileSync(speakerFile)
+    } catch {
+      // Reference-only characters have no trained speaker vector.
+    }
+    profileHash = shortHash(Buffer.concat([profile, speaker]))
+  } catch {
+    const entry = readJsonSafe(voicesFile)?.[speakerId]
+    if (entry) profileHash = shortHash(JSON.stringify(entry))
+  }
+  const revision =
+    packageVersion === undefined && modelId === null && profileHash === null
+      ? VOICE_STUDIO_REVISION_PLACEHOLDER
+      : composeVoiceRevision({
+          packageVersion: typeof packageVersion === 'string' ? packageVersion : null,
+          modelId,
+          profileHash,
+        })
+  revisionCache.set(speakerId, { stamp, revision })
+  return revision
+}
 
 /** Spoken-length weight; mirrors `captionWeight` in lib/shared/captions.ts. */
 export function speechWeight(text: string): number {
@@ -349,14 +466,15 @@ return { wav: encodeWav16(slice), durationSec: frames / audio.sampleRate}
 * scripts) both go through `synthesize`, so caching at that layer makes the
 * export reuse the exact WAV the user previewed instead of re-synthesizing.
 * The cache key covers everything that changes the audio: post-processing
-* version, voice, rate, seed and the group's member texts (group composition
+* version, voice-studio revision (package/model/character profile), voice,
+* rate, seed and the group's member texts (group composition
 * matters — the same joined string split differently slices differently).
 * Entries are the *processed* group WAV (trimmed + loudness-aligned), so a
 * cache hit slices byte-identically to the preview.
 *
 * Location: CAB_SPEECH_CACHE_DIR, else `<repo-root>/.speech-cache` (cwd is
 * web/ for both the Next server and the render scripts, same assumption as
-* the `../voice-studio` resolution below). Bounded by TTL + total size with
+* `voiceStudioRoot()` above). Bounded by TTL + total size with
 * opportunistic oldest-first eviction on write; any cache I/O failure
 * degrades to plain synthesis rather than failing the request.
 */
@@ -372,11 +490,12 @@ return process.env.CAB_SPEECH_CACHE_DIR
 }
 
 function speechCacheKey(settings: Settings, memberTexts: string[]): string {
-return createHash('sha1')
-.update(
-JSON.stringify([SPEECH_CACHE_VERSION, settings.voice, settings.rate, SPEECH_SEED, memberTexts]),
+// The voice-studio revision is part of the key: retraining the character or
+// swapping model weights must not hit audio synthesized by the old voice.
+return speechSignature(
+[SPEECH_CACHE_VERSION, voiceStudioRevision(settings.voice), settings.voice, settings.rate, SPEECH_SEED, memberTexts],
+40,
 )
-.digest('hex')
 }
 
 async function readSpeechCache(key: string): Promise<Buffer | null> {
@@ -502,7 +621,7 @@ for (const text of missTexts) missWavs.push(await mac(settings, text, path.join(
 } else {
 const voice = settings.voice.slice(5)
 if (!/^[\w-]{1,96}$/.test(voice)) throw Error('无效人物')
-const root = path.resolve('../voice-studio')
+const root = voiceStudioRoot()
 const input = path.join(tmp, 'lines.json'),
 out = path.join(tmp, 'output')
 const tempo = Math.max(0.8, Math.min(1.2, settings.rate / 180))

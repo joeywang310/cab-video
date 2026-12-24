@@ -1,9 +1,16 @@
 'use client'
 import Link from 'next/link'
 import { useState } from 'react'
-import { ArrowUpRight, Layers, AudioLines, Newspaper, Film, Images } from 'lucide-react'
-import { families, styles, workflows } from '@/lib/catalog'
-const icons = { news: Newspaper, studio: Images, muse: Film }
+import { ArrowUpRight, Layers, AudioLines, Newspaper, Film, Images, Users, Zap } from 'lucide-react'
+import { families, styles, workflows, workspaceWorkflowIds, type WorkflowKey } from '@/lib/catalog'
+const icons: Record<WorkflowKey, typeof Zap> = {
+  'ai-hack': Zap,
+  'ai-news': Newspaper,
+  'ai-dialogue': Users,
+  news: Newspaper,
+  studio: Images,
+  muse: Film,
+}
 export function Catalog({ offline }: { offline: boolean }) {
   const [active, setActive] = useState<string>('all')
   return (
@@ -35,7 +42,7 @@ export function Catalog({ offline }: { offline: boolean }) {
           全部工作流
         </button>
         {Object.entries(workflows).map(([id, w]) => {
-          const Icon = icons[id as keyof typeof icons]
+          const Icon = icons[id as WorkflowKey]
           return (
             <button key={id} className={active === id ? 'btn-primary' : 'btn'} onClick={() => setActive(id)}>
               <Icon size={16} />
@@ -44,6 +51,41 @@ export function Catalog({ offline }: { offline: boolean }) {
           )
         })}
       </div>
+      {(active === 'all' || (workspaceWorkflowIds as readonly string[]).includes(active)) && (
+        <section className="mb-9">
+          <h2 className="mb-4 flex items-center gap-3 text-xl font-bold">
+            工作区
+            <span className="text-sm font-normal text-neutral-500">素材 → AI 分镜 → 审校 → 配音 → 预览 → 导出</span>
+          </h2>
+          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+            {workspaceWorkflowIds
+              .filter((id) => active === 'all' || active === id)
+              .map((id) => {
+                const wf = workflows[id]
+                const Icon = icons[id]
+                return (
+                  <Link
+                    key={id}
+                    href={wf.route}
+                    className="card group overflow-hidden transition hover:-translate-y-1 hover:shadow-lg"
+                  >
+                    <div className="grid aspect-video place-items-center bg-[#1b1b30] text-[#d4f583]">
+                      <Icon size={56} />
+                    </div>
+                    <div className="p-5">
+                      <div className="mb-2 text-xs font-medium text-primary">工作区 · Remotion</div>
+                      <div className="flex items-center justify-between text-lg font-semibold">
+                        {wf.name}
+                        <ArrowUpRight size={19} />
+                      </div>
+                      <p className="mt-2 text-sm text-neutral-500">{wf.description}</p>
+                    </div>
+                  </Link>
+                )
+              })}
+          </div>
+        </section>
+      )}
       {Object.entries(families).map(([family, name]) => {
         const list = styles.filter(
           (style) => workflows[style.workflow].family === family && (active === 'all' || active === style.workflow),

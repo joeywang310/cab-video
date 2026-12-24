@@ -2,6 +2,18 @@ import 'server-only'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
+import {
+  clampJobProgress,
+  isActiveJobState,
+  isExpiredJob,
+  isValidJobId,
+  parseJobChildLine,
+  restoredJobState,
+  type JobStage,
+  type JobState,
+} from './shared/job-state'
+
+export type { JobStage, JobState } from './shared/job-state'
 
 /**
  * Shared export-job model for the workspace / news / studio pipelines (B2).
@@ -25,8 +37,6 @@ import path from 'node:path'
  */
 
 export type JobKind = 'workspace-export' | 'news-export' | 'studio-export'
-export type JobState = 'queued' | 'working' | 'ready' | 'failed' | 'cancelled'
-export type JobStage = 'queued' | 'preparing' | 'voicing' | 'bundling' | 'cover' | 'rendering' | 'done'
 
 export type JobRecord = {
   id: string
@@ -74,7 +84,7 @@ function jobsRoot() {
 }
 
 export function jobDir(id: string) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9-_]{1,80}$/.test(id)) throw new Error('无效的任务 ID')
+  if (!isValidJobId(id)) throw new Error('无效的任务 ID')
   return path.join(jobsRoot(), id)
 }
 
@@ -151,8 +161,8 @@ function ensureInitialized(): Promise<void> {
           await removeJobFiles(record.id)
           continue
         }
-        if (record.state === 'queued' || record.state === 'working') {
-          record.state = 'failed'
+        if (isActiveJobState(record.state)) {
+          record.state = restoredJobState(record.state)
           record.error = '服务重启，导出任务已中断，请重新导出'
           record.finishedAt = new Date(now).toISOString()
           record.updatedAt = record.finishedAt
@@ -173,8 +183,7 @@ async function sweepExpired() {
   if (now - state.lastSweep < 60_000) return
   state.lastSweep = now
   for (const [id, live] of state.jobs) {
-    if (live.record.state === 'queued' || live.record.state === 'working') continue
-    if (Date.parse(live.record.expiresAt) <= now) {
+    if (isExpiredJob(live.record.state, live.record.expiresAt, now)) {
       state.jobs.delete(id)
       await removeJobFiles(id)
     }
@@ -208,9 +217,7 @@ export async function createJob(input: {
   await ensureInitialized()
   void sweepExpired()
   const state = rt()
-  const active = [...state.jobs.values()].filter(
-    (j) => j.record.state === 'queued' || j.record.state === 'working',
-  )
+  const active = [...state.jobs.values()].filter((j) => isActiveJobState(j.record.state))
   const sameScope = active.find((j) => j.record.kind === input.kind && j.record.scope === input.scope)
   if (sameScope) throw new JobConflictError(sameScope.record.id)
   if (active.length >= MAX_QUEUE) throw new Error('导出队列已满，请稍后再试')
@@ -238,11 +245,7 @@ export async function getJob(id: string): Promise<JobRecord | null> {
   await ensureInitialized()
   const live = rt().jobs.get(id)
   if (!live) return null
-  if (
-    live.record.state !== 'queued' &&
-    live.record.state !== 'working' &&
-    Date.parse(live.record.expiresAt) <= Date.now()
-  ) {
+  if (isExpiredJob(live.record.state, live.record.expiresAt, Date.now())) {
     rt().jobs.delete(id)
     await removeJobFiles(id)
     return null
@@ -253,21 +256,9 @@ export async function getJob(id: string): Promise<JobRecord | null> {
 export async function findActiveJob(kind: JobKind, scope: string): Promise<JobRecord | null> {
   await ensureInitialized()
   const live = [...rt().jobs.values()].find(
-    (j) =>
-      j.record.kind === kind &&
-      j.record.scope === scope &&
-      (j.record.state === 'queued' || j.record.state === 'working'),
+    (j) => j.record.kind === kind && j.record.scope === scope && isActiveJobState(j.record.state),
   )
   return live?.record ?? null
-}
-
-const STAGE_LABELS: Record<string, JobStage> = {
-  preparing: 'preparing',
-  voicing: 'voicing',
-  bundling: 'bundling',
-  cover: 'cover',
-  rendering: 'rendering',
-  video: 'rendering',
 }
 
 function makeContext(live: LiveJob): JobContext {
@@ -285,7 +276,7 @@ function makeContext(live: LiveJob): JobContext {
       touch()
     },
     setProgress(progress, detail) {
-      live.record.progress = progress === null ? null : Math.max(0, Math.min(100, Math.round(progress)))
+      live.record.progress = clampJobProgress(progress)
       if (detail !== undefined) live.record.detail = detail
       touch()
     },
@@ -316,17 +307,14 @@ function makeContext(live: LiveJob): JobContext {
           const lines = stdoutBuf.split('\n')
           stdoutBuf = lines.pop() ?? ''
           for (const line of lines) {
-            const stageMatch = line.match(/^stage (\w+)/)
-            if (stageMatch && STAGE_LABELS[stageMatch[1]]) {
-              live.record.stage = STAGE_LABELS[stageMatch[1]]
+            const parsed = parseJobChildLine(line)
+            if (parsed.type === 'stage') {
+              live.record.stage = parsed.stage
               live.record.progress = null
               touch()
-              continue
-            }
-            const progressMatch = line.match(/^progress (\d+)/)
-            if (progressMatch) {
+            } else if (parsed.type === 'progress') {
               live.record.stage = 'rendering'
-              live.record.progress = Math.min(100, Number(progressMatch[1]))
+              live.record.progress = parsed.progress
               touch()
             }
           }
@@ -453,7 +441,7 @@ export async function cancelJob(id: string): Promise<JobRecord | null> {
   await ensureInitialized()
   const state = rt()
   const live = state.jobs.get(id)
-  if (!live || (live.record.state !== 'queued' && live.record.state !== 'working')) return null
+  if (!live || !isActiveJobState(live.record.state)) return null
   live.cancelled = true
   const queueIdx = state.queue.indexOf(id)
   if (queueIdx >= 0) state.queue.splice(queueIdx, 1)

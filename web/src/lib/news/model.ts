@@ -1,4 +1,8 @@
 import { z } from 'zod'
+// Explicit `.ts` extensions: loaded directly by Node render scripts/tests
+// under --experimental-strip-types (no extensionless resolution there).
+import { buildSequentialTimeline } from '../shared/timeline.ts'
+import { speechLineKey } from '../shared/signature.ts'
 
 export const fps = 24
 export const lineSchema = z.object({
@@ -64,7 +68,7 @@ export const blankLine: Line = {
 }
 export const blankItem: Item = { title: '', source: '', url: '', material: '', images: [], lines: [blankLine] }
 export function keyFor(show: Show, text: string) {
-  return JSON.stringify([show.voice, show.rate, text.trim()])
+  return speechLineKey(show.voice, show.rate, text)
 }
 /** Silent tail after a narration line, seconds (scaled down for short lines). */
 export const LINE_TAIL_SEC = 0.32
@@ -85,18 +89,15 @@ function scaledTail(baseSec: number, text: string): number {
 export function sequence(show: Show, speech: Speech = {}, options: SequenceOptions = {}) {
   const lineTailSec = options.lineTailSec ?? LINE_TAIL_SEC
   const titleTailSec = options.titleTailSec ?? TITLE_TAIL_SEC
-  let total = 0
   function part(item: number, line: number, text: string) {
-    const start = total
     const sound = show.voice === 'off' ? undefined : speech[keyFor(show, text)]
     const tailSec = scaledTail(line === -1 ? titleTailSec : lineTailSec, text)
     const frames = Math.ceil(
       fps * ((sound?.duration ?? Math.max(1.7, (text.trim().length * 44) / show.rate)) + tailSec),
     )
-    total += frames
-    return { item, line, text, start, frames, sound }
+    return { item, line, text, frames, sound }
   }
-  const parts = [
+  const measured = [
     ...(show.intro.trim() ? [part(-1, -1, show.intro)] : []),
     ...show.items.flatMap((item, i) => [
       part(i, -1, item.title),
@@ -104,7 +105,10 @@ export function sequence(show: Show, speech: Speech = {}, options: SequenceOptio
     ]),
     ...(show.outro.trim() ? [part(show.items.length, -1, show.outro)] : []),
   ]
-  return { parts, total }
+  // Duration formula above is news-specific; accumulation is shared.
+  const laid = buildSequentialTimeline(measured, (p) => p.frames)
+  const parts = laid.entries.map((entry) => ({ ...entry.item, start: entry.startFrame }))
+  return { parts, total: laid.totalFrames }
 }
 export function check(show: Show) {
   if (!show.name.trim()) return '请填写节目名称'

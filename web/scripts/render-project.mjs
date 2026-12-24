@@ -1,5 +1,5 @@
-import { bundle } from '@remotion/bundler'
-import { renderMedia, renderStill, selectComposition } from '@remotion/renderer'
+import { renderStill, selectComposition } from '@remotion/renderer'
+import { bundleEntry, chromeExecutable, renderCompositionVideo } from './render-common.mjs'
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { projectSchema } from '../src/lib/workspace/schema.ts'
@@ -140,14 +140,13 @@ const inputProps = {
   sfxUrls,
 }
 
-console.log('stage bundling')
-const serveUrl = await bundle({
+const serveUrl = await bundleEntry({
   entryPoint: path.resolve('src/lib/remotion/root.tsx'),
   publicDir: mediaDir,
   outDir: path.join(stageDir, 'bundle'),
 })
 
-const browserExecutable = process.env.CAB_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const browserExecutable = chromeExecutable()
 const suffix = project.aspect === '9:16' ? 'vertical' : 'landscape'
 const videoFile = `${exportId}-${suffix}.mp4`
 const coverFile = `${exportId}-${suffix}-cover.png`
@@ -170,31 +169,14 @@ try {
     output: path.join(exportsDir, coverFile),
   })
 
-  // 2. Render MP4 via Remotion renderMedia
-  console.log('stage video')
-  const movieComp = await selectComposition({
+  // 2. Render MP4 (stage label `video`: the cover stage already ran)
+  const movieComp = await renderCompositionVideo({
     serveUrl,
-    id: 'StudioMovie',
+    compositionId: 'StudioMovie',
     inputProps,
-    browserExecutable,
-  })
-
-  let lastPct = -1
-  await renderMedia({
-    serveUrl,
-    composition: movieComp,
-    inputProps,
-    browserExecutable,
-    codec: 'h264',
     concurrency: 4,
     outputLocation: path.join(exportsDir, videoFile),
-    onProgress: ({ progress }) => {
-      const pct = Math.floor(progress * 100)
-      if (pct !== lastPct) {
-        lastPct = pct
-        console.log('progress', pct)
-      }
-    },
+    stageLabel: 'video',
   })
 
   await writeFile(

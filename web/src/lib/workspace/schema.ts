@@ -1,4 +1,8 @@
 import { z } from 'zod'
+// Explicit `.ts` extension: this module is also loaded directly by Node
+// (render scripts, unit tests) under --experimental-strip-types, which
+// cannot resolve extensionless relative imports.
+import { buildSequentialTimeline } from '../shared/timeline.ts'
 
 export const FPS = 30
 
@@ -395,8 +399,9 @@ export function computeTimeline(
   const audioOffsetFrames = options.audioOffsetFrames ?? AUDIO_OFFSET_FRAMES
   const pauseScale = options.pauseScale ?? 1
   const minDurationFloorSec = options.minDurationFloorSec ?? 1.2
-  let cursor = 0
-  const entries: TimelineEntry[] = project.blocks.map((block, index) => {
+  // Per-block duration formula is workspace-specific; frame accumulation is
+  // shared with news/studio (lib/shared/timeline).
+  const measured = project.blocks.map((block) => {
     const voiceOff = project.voiceConfig.primaryVoice === 'off' && !block.voice
     const hasAudio = !voiceOff && Boolean(block.audio?.file && block.audio.durationSec > 0)
     const spokenSec = hasAudio
@@ -408,21 +413,20 @@ export function computeTimeline(
       ? block.minDurationSec
       : Math.min(block.minDurationSec, Math.max(minDurationFloorSec, minDurationFloorSec + spokenSec * 0.15))
     const durationSec = Math.max(effectiveMinDurationSec, spokenSec + pauseSec + audioOffsetFrames / FPS)
-    const durationFrames = Math.max(24, Math.ceil(durationSec * FPS))
-    const entry: TimelineEntry = {
-      block,
-      index,
-      startFrame: cursor,
-      durationFrames,
-      durationSec: durationFrames / FPS,
-      audioOffsetFrames,
-      hasAudio,
-    }
-    cursor += durationFrames
-    return entry
+    return { block, hasAudio, durationFrames: Math.max(24, Math.ceil(durationSec * FPS)) }
   })
+  const laid = buildSequentialTimeline(measured, (m) => m.durationFrames)
+  const entries: TimelineEntry[] = laid.entries.map((entry) => ({
+    block: entry.item.block,
+    index: entry.index,
+    startFrame: entry.startFrame,
+    durationFrames: entry.durationFrames,
+    durationSec: entry.durationFrames / FPS,
+    audioOffsetFrames,
+    hasAudio: entry.item.hasAudio,
+  }))
 
-  const totalFrames = Math.max(30, cursor)
+  const totalFrames = Math.max(30, laid.totalFrames)
   const width = project.aspect === '9:16' ? 1080 : 1920
   const height = project.aspect === '9:16' ? 1920 : 1080
   return { entries, totalFrames, totalSec: totalFrames / FPS, width, height }

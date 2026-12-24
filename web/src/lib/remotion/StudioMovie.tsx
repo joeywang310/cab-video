@@ -22,7 +22,7 @@ import {
   type VideoProject,
 } from '../workspace/schema'
 import { containRect } from '../shared/letterbox'
-import { weightedCaptionSpans } from '../shared/captions'
+import { splitCaptionLine, weightedCaptionSpans } from '../shared/captions'
 
 export type StudioMovieProps = {
   project: VideoProject
@@ -80,7 +80,7 @@ function getActiveCaptionState(
   }
   const clean = block.text.trim()
   if (!clean) return null
-  const chunks = clean.match(/.{1,18}(?:[，。！？；：]|$)|.{1,18}/gu) ?? [clean]
+  const chunks = splitCaptionLine(clean, 18, '，。！？；：')
   const estMs = Math.max(1600, (clean.length / 4.6) * 1000)
   const spans = weightedCaptionSpans(chunks)
   const frac = Math.max(0, Math.min(0.999999, spokenMs / estMs))

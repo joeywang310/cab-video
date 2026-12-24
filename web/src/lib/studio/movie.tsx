@@ -1,7 +1,7 @@
 import { AbsoluteFill, Html5Audio, Img, Sequence, staticFile, useCurrentFrame } from 'remotion'
 import { Coast } from './coast'
 import { fps, timeline, type MovieProps } from './model'
-import { weightedCaptionIndex } from '../shared/captions'
+import { splitCaptionLine, weightedCaptionIndex } from '../shared/captions'
 
 export function Movie(props: MovieProps) {
   const frame = useCurrentFrame()
@@ -31,11 +31,7 @@ export function Movie(props: MovieProps) {
                 : 1
         const shift = scene.motion === 'pan' ? 8 - 16 * t : 0
         const src = scene.image.startsWith('data:') ? scene.image : images[scene.image]
-        const chunks =
-          scene.text
-            .trim()
-            .replace(/\s+/g, ' ')
-            .match(/.{1,17}(?:[，。！？]|$)|.{1,17}/gu) ?? []
+        const chunks = splitCaptionLine(scene.text, 17, '，。！？')
         const progress = sound ? (local - 5) / (fps * sound.duration) : t
         const caption = chunks[weightedCaptionIndex(chunks, progress)]
         return (

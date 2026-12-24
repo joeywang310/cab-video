@@ -1,5 +1,4 @@
 import 'server-only'
-import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,8 +12,14 @@ import {
   processSpeechWav,
   speechWeight,
   splitSpeechAudio,
+  voiceStudioRevision,
+  voiceStudioRoot,
   type PcmAudio,
 } from '../studio/speech'
+import { buildVoiceSignature } from '../shared/signature'
+
+export { buildVoiceSignature } from '../shared/signature'
+import { buildSrtDocument, type SrtCue } from '../shared/srt'
 import {
   computeTimeline,
   FPS,
@@ -45,30 +50,6 @@ export type SynthesisInput = {
   strength: number
   tempo: number
   seed: number
-}
-
-/**
- * Cache signature. `proc2` versions the post-processing (loudness alignment
- * + silence trim + short-block merge/split): bumping it re-synthesizes
- * existing projects once so old unprocessed audio isn't mixed with new.
- */
-const SIGNATURE_VERSION = 'proc2'
-
-export function buildVoiceSignature(input: Omit<SynthesisInput, 'blockId'>) {
-  return createHash('sha1')
-    .update(
-      JSON.stringify([
-        SIGNATURE_VERSION,
-        input.voice,
-        input.spokenText.trim(),
-        input.mood,
-        Number(input.strength.toFixed(2)),
-        Number(input.tempo.toFixed(2)),
-        input.seed,
-      ]),
-    )
-    .digest('hex')
-    .slice(0, 16)
 }
 
 async function runVoiceBatchWithProgress(
@@ -240,16 +221,28 @@ export async function synthesizeProjectBlocks(
       adjacentToNext: i + 1 < candidates.length && candidates[i + 1].index === candidate.index + 1,
     })),
   )
+  const revisionByVoice = new Map<string, string>()
+  const revisionFor = (voice: string) => {
+    let revision = revisionByVoice.get(voice)
+    if (revision === undefined) {
+      revision = voiceStudioRevision(voice)
+      revisionByVoice.set(voice, revision)
+    }
+    return revision
+  }
   const groups: SpeechGroup[] = groupPlans.map((plan) => {
     const members = plan.map((i) => candidates[i])
     const spokenText = joinSpeechTexts(members.map((m) => m.spokenText))
     members.forEach((member, pos) => {
       // Group composition is part of the signature: editing a neighbour's
       // text re-synthesizes the whole group, keeping the split consistent.
-      member.signature = buildVoiceSignature({
-        ...member,
-        spokenText: members.length > 1 ? `${spokenText}#${pos + 1}/${members.length}` : member.spokenText,
-      })
+      member.signature = buildVoiceSignature(
+        {
+          ...member,
+          spokenText: members.length > 1 ? `${spokenText}#${pos + 1}/${members.length}` : member.spokenText,
+        },
+        revisionFor(member.voice),
+      )
       member.filename = `${member.blockId}-${member.signature}.wav`
     })
     return {
@@ -329,7 +322,6 @@ export async function synthesizeProjectBlocks(
   if (qwenGroups.length > 0) {
     const tmp = await mkdtemp(path.join(tmpdir(), 'cab-vs-'))
     try {
-      const voiceStudioRoot = path.resolve(process.cwd(), '../voice-studio')
       const manifestInputPath = path.join(tmp, 'batch.json')
       const outDir = path.join(tmp, 'out')
 
@@ -353,7 +345,7 @@ export async function synthesizeProjectBlocks(
       })
 
       await writeFile(manifestInputPath, JSON.stringify(batchPayload, null, 2), 'utf8')
-      await runVoiceBatchWithProgress(voiceStudioRoot, manifestInputPath, outDir, (current) => {
+      await runVoiceBatchWithProgress(voiceStudioRoot(), manifestInputPath, outDir, (current) => {
         const group = qwenGroups[current - 1]
         if (group) {
           options?.onProgress?.({
@@ -407,19 +399,10 @@ export async function synthesizeProjectBlocks(
 }
 
 export function generateSrt(project: VideoProject): string {
-  const formatSrtTime = (ms: number) => {
-    const safe = Math.max(0, Math.round(ms))
-    const h = Math.floor(safe / 3_600_000)
-    const m = Math.floor((safe % 3_600_000) / 60_000)
-    const s = Math.floor((safe % 60_000) / 1000)
-    const msRem = safe % 1000
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(msRem).padStart(3, '0')}`
-  }
-
-  // Same timeline as the rendered movie, so SRT cues don't drift from picture.
+  // Same timeline as the rendered movie, so SRT cues don't drift from
+  // picture; document formatting is shared (lib/shared/srt).
   const { entries } = computeTimeline(project)
-  let index = 1
-  const lines: string[] = []
+  const cues: SrtCue[] = []
 
   for (const entry of entries) {
     const { block } = entry
@@ -433,13 +416,8 @@ export function generateSrt(project: VideoProject): string {
           : []
     const startMs = (entry.startFrame / FPS) * 1000 + offsetMs
     for (const seg of captions) {
-      lines.push(
-        String(index++),
-        `${formatSrtTime(startMs + seg.startMs)} --> ${formatSrtTime(startMs + seg.endMs)}`,
-        seg.text,
-        '',
-      )
+      cues.push({ text: seg.text, startMs: startMs + seg.startMs, endMs: startMs + seg.endMs })
     }
   }
-  return lines.join('\n')
+  return buildSrtDocument(cues)
 }

@@ -3,7 +3,7 @@ import { AbsoluteFill, Html5Audio, Img, Sequence, staticFile, useCurrentFrame } 
 import { Host } from './host'
 import { sequence, type Props } from './model'
 import { containRect, imageSizeFromDataUrl, mapImagePointToBox } from '../shared/letterbox'
-import { weightedCaptionIndex } from '../shared/captions'
+import { splitCaptionLine, weightedCaptionIndex } from '../shared/captions'
 const teal = '#096d65',
   ink = '#152f36',
   red = '#c9442a',
@@ -22,7 +22,7 @@ export function Bulletin({ show, speech }: Props) {
   const item = show.items[active.item],
     line = item?.lines[active.line]
   const image = line && item.images[line.image]
-  const caption = active.text.replace(/\s+/g, ' ').match(/.{1,28}(?:[，。？！；]|$)|.{1,28}/gu) ?? []
+  const caption = splitCaptionLine(active.text, 28, '，。？！；')
   const spoken = Math.max(0, t - 4) / (active.sound ? active.sound.duration * 24 : active.frames - 5)
   const sub = caption[weightedCaptionIndex(caption, spoken)]
   // Arrow target is stored in image space; map through the contain letterbox

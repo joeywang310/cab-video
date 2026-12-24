@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
 import { describeImageWithAi, extractJsonObject } from '@/lib/workspace/ai'
 import { assetAnalysisSchema, type AssetAnalysis } from '@/lib/workspace/schema'
-import { getProject, projectFilePath, saveProject } from '@/lib/workspace/store'
+import { getProject, projectFilePath, updateProject } from '@/lib/workspace/store'
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -72,10 +72,11 @@ export async function POST(request: Request, { params }: Params) {
       summary = raw.replace(/\s+/g, ' ').trim().slice(0, 200)
     }
 
-    const updated = await saveProject({
-      ...project,
-      assets: project.assets.map((a) => (a.id === asset.id ? { ...a, summary, ...(analysis ? { analysis } : {}) } : a)),
-    })
+    const updated = await updateProject(id, (current) => ({
+      ...current,
+      assets: current.assets.map((a) => (a.id === asset.id ? { ...a, summary, ...(analysis ? { analysis } : {}) } : a)),
+    }))
+    if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
     return Response.json({ project: updated, summary, analysis })
   } catch (err) {
     return Response.json(

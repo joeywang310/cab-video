@@ -1,5 +1,5 @@
 import 'server-only'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { computeTimeline, projectSchema, type ProjectAsset, type ProjectSummary, type VideoProject } from './schema'
 import { createNewProject } from './blueprints'
@@ -96,17 +96,96 @@ export async function getProject(id: string): Promise<VideoProject | null> {
   }
 }
 
-export async function saveProject(project: VideoProject): Promise<VideoProject> {
+/** Thrown when a save's baseRevision no longer matches the on-disk revision. */
+export class RevisionConflictError extends Error {
+  readonly current: VideoProject
+  constructor(current: VideoProject) {
+    super(`项目已被更新（服务端 revision ${current.revision}），本地保存已拒绝以免覆盖较新内容`)
+    this.name = 'RevisionConflictError'
+    this.current = current
+  }
+}
+
+// Per-project write lock: saves, export write-backs and asset mutations for
+// the same project serialize instead of racing on project.json.
+const projectLocks = new Map<string, Promise<unknown>>()
+function withProjectLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const prev = projectLocks.get(id) ?? Promise.resolve()
+  const run = prev.then(fn, fn)
+  projectLocks.set(
+    id,
+    run.catch(() => {}),
+  )
+  return run
+}
+
+/** True atomic write: unique tmp file in the same directory, fsync, rename over the target. */
+async function writeProjectFile(dir: string, project: VideoProject) {
+  const tmp = path.join(dir, `project.json.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  const handle = await open(tmp, 'w')
+  try {
+    await handle.writeFile(JSON.stringify(project, null, 2), 'utf8')
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+  try {
+    await rename(tmp, path.join(dir, 'project.json'))
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw err
+  }
+}
+
+async function saveProjectLocked(
+  project: VideoProject,
+  opts: { baseRevision?: number } = {},
+): Promise<VideoProject> {
+  const current = await getProject(project.id)
+  if (opts.baseRevision !== undefined && current && current.revision !== opts.baseRevision) {
+    throw new RevisionConflictError(current)
+  }
   const validated = projectSchema.parse({
     ...project,
+    revision: (current?.revision ?? project.revision ?? 0) + 1,
     updatedAt: new Date().toISOString(),
   })
   const dir = await ensureProjectDirs(validated.id)
-  const tmp = path.join(dir, 'project.json.tmp')
-  await writeFile(tmp, JSON.stringify(validated, null, 2), 'utf8')
-  await writeFile(path.join(dir, 'project.json'), JSON.stringify(validated, null, 2), 'utf8')
-  await rm(tmp, { force: true })
+  await writeProjectFile(dir, validated)
   return validated
+}
+
+/**
+ * Save a full project snapshot. Pass `baseRevision` (the revision the caller
+ * based its edits on) for optimistic concurrency: a mismatch throws
+ * RevisionConflictError instead of silently overwriting newer content.
+ * Server-side partial updates should prefer `updateProject`, which merges
+ * against the latest on-disk state under the same lock.
+ */
+export async function saveProject(
+  project: VideoProject,
+  opts: { baseRevision?: number } = {},
+): Promise<VideoProject> {
+  return withProjectLock(project.id, () => saveProjectLocked(project, opts))
+}
+
+/**
+ * Read-modify-write under the project lock. The mutator receives the latest
+ * on-disk project and returns the next snapshot (or null to leave it
+ * unchanged), so e.g. an export finishing only merges its `exports` entry
+ * and can never clobber edits saved while it rendered.
+ */
+export async function updateProject(
+  id: string,
+  mutator: (current: VideoProject) => VideoProject | null,
+): Promise<VideoProject | null> {
+  return withProjectLock(id, async () => {
+    const current = await getProject(id)
+    if (!current) return null
+    const next = mutator(current)
+    if (!next) return current
+    return saveProjectLocked({ ...next, id })
+  })
 }
 
 export async function createProject(input: {
@@ -172,10 +251,11 @@ export async function saveProjectAsset(
     createdAt: new Date().toISOString(),
   }
 
-  const next = await saveProject({
-    ...project,
-    assets: [...project.assets, asset],
-  })
+  const next = await updateProject(projectId, (current) => ({
+    ...current,
+    assets: [...current.assets, asset],
+  }))
+  if (!next) throw new Error('项目不存在')
   return { project: next, asset }
 }
 
@@ -186,19 +266,21 @@ export async function removeProjectAsset(projectId: string, assetId: string): Pr
   if (target) {
     await rm(projectFilePath(projectId, 'assets', target.filename), { force: true }).catch(() => {})
   }
-  return saveProject({
-    ...project,
-    assets: project.assets.filter((a) => a.id !== assetId),
-    blocks: project.blocks.map((b) => ({
+  const next = await updateProject(projectId, (current) => ({
+    ...current,
+    assets: current.assets.filter((a) => a.id !== assetId),
+    blocks: current.blocks.map((b) => ({
       ...b,
       assetId: b.assetId === assetId ? '' : b.assetId,
       secondaryAssetId: b.secondaryAssetId === assetId ? '' : b.secondaryAssetId,
     })),
     packaging: {
-      ...project.packaging,
-      coverAssetId: project.packaging.coverAssetId === assetId ? '' : project.packaging.coverAssetId,
+      ...current.packaging,
+      coverAssetId: current.packaging.coverAssetId === assetId ? '' : current.packaging.coverAssetId,
     },
-  })
+  }))
+  if (!next) throw new Error('项目不存在')
+  return next
 }
 
 export async function statProjectFile(projectId: string, bucket: 'assets' | 'voice' | 'exports', filename: string) {

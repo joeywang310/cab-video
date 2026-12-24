@@ -38,6 +38,7 @@ import {
 } from '@/lib/news/model'
 import { writeNews } from './actions'
 import { draft } from '@/lib/draft'
+import { containRect, imageSizeFromDataUrl, mapBoxPointToImage, mapImagePointToBox } from '@/lib/shared/letterbox'
 
 type Props = {
   speakers: { id: string; name: string }[]
@@ -45,6 +46,15 @@ type Props = {
   writers: { id: string; name: string }[]
   storageKey: string
   local: boolean
+}
+const STAGE_LABELS: Record<string, string> = {
+  queued: '排队中',
+  preparing: '准备素材',
+  voicing: '合成配音',
+  bundling: '打包渲染环境',
+  cover: '渲染封面',
+  rendering: '渲染视频',
+  done: '完成',
 }
 const stamp = (frames: number) =>
   Math.floor(frames / fps / 60) + ':' + String(Math.floor(frames / fps) % 60).padStart(2, '0')
@@ -115,7 +125,8 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
   const [busySec, setBusySec] = useState(0)
   const [sounds, setSounds] = useState<Speech>({})
   const [job, setJob] = useState('')
-  const [progress, setProgress] = useState(0)
+  const [progress, setProgress] = useState<number | null>(null)
+  const [stage, setStage] = useState('')
   const [download, setDownload] = useState('')
   const player = useRef<PlayerRef>(null)
   const confirm = useConfirm()
@@ -145,13 +156,20 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
         if (!res.ok || res.redirected) throw Error('导出任务不可用，请重新登录或检查本机服务')
         const result = await res.json()
         if (cancel) return
-        if (result.state === 'failed') throw Error('渲染失败，请检查 Mac 中文语音、Chrome 和磁盘空间')
+        if (result.state === 'failed') throw Error(result.error || '渲染失败，请检查 Mac 中文语音、Chrome 和磁盘空间')
+        if (result.state === 'cancelled') {
+          sessionStorage.removeItem(jobKey)
+          setJob('')
+          toast.info('导出已取消')
+          return
+        }
         if (result.state === 'ready') {
           setDownload('/api/news?id=' + id + '&download=1')
           setJob('')
           toast.success('导出完成，请点击下载 MP4')
         } else {
           setProgress(result.progress)
+          setStage(result.stage || '')
           setJob(id!)
           timer = setTimeout(poll, 2000)
         }
@@ -263,9 +281,12 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
     const needed = [...new Set(parts.filter((p) => !p.sound).map((p) => p.text.trim()))]
     const audio: Speech = {}
     for (const p of parts) if (p.sound) audio[keyFor(show, p.text)] = p.sound
-    for (let n = 0; n < needed.length; n += 8) {
-      setBusy('配音 ' + (n + 1) + ' / ' + needed.length)
-      const texts = needed.slice(n, n + 8)
+    // Send every missing line in one batch: short-line merge grouping must
+    // match the export pass exactly so preview audio is reused byte-for-byte
+    // from the speech cache instead of re-synthesized with different groups.
+    for (let n = 0; n < needed.length; n += 64) {
+      setBusy('配音 ' + Math.min(n + 64, needed.length) + ' / ' + needed.length)
+      const texts = needed.slice(n, n + 64)
       const result = await request({ action: 'speech', voice: show.voice, rate: show.rate, texts })
       texts.forEach((text, i) => {
         audio[keyFor(show, text)] = result[i]
@@ -281,8 +302,16 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
     const { id } = await request({ action: 'export', show: showSchema.parse(show) })
     sessionStorage.setItem(jobKey, id)
     setDownload('')
-    setProgress(0)
+    setProgress(null)
+    setStage('queued')
     setJob(id)
+  }
+  async function cancelRender() {
+    if (!job) return
+    await fetch('/api/news?id=' + job, { method: 'DELETE' }).catch(() => {})
+    sessionStorage.removeItem(jobKey)
+    setJob('')
+    toast.info('已请求取消导出')
   }
   const selected = item.images[line.image]
   return (
@@ -314,8 +343,15 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
         </button>
         <button disabled={!!busy || !local || !!job} className="btn-primary" onClick={() => work('提交中', render)}>
           <Download size={16} />
-          {job ? '渲染中 ' + progress + '%' : '导出 MP4'}
+          {job
+            ? (STAGE_LABELS[stage] || '导出中') + (progress !== null ? ' ' + progress + '%' : '…')
+            : '导出 MP4'}
         </button>
+        {job && (
+          <button className="btn" onClick={() => void cancelRender()}>
+            取消导出
+          </button>
+        )}
       </header>
       {download && (
         <div className="card mb-4 flex items-center justify-between gap-3 p-3 text-sm">
@@ -749,22 +785,40 @@ export function Desk({ speakers, initial, writers, storageKey, local }: Props) {
                 className="relative block aspect-[562/443] w-full cursor-crosshair overflow-hidden rounded-xl border bg-[#fffcf6]"
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect()
-                  const pct = (pos: number) => Math.max(0, Math.min(100, Math.round(pos * 100)))
+                  // Store the target in image space: convert the click from
+                  // box percentages through the contain letterbox, matching
+                  // how the movie maps it back onto the displayed image.
+                  const size = imageSizeFromDataUrl(selected)
+                  const contain = containRect(562, 443, size?.width, size?.height)
+                  const point = mapBoxPointToImage(
+                    ((e.clientX - rect.left) / rect.width) * 100,
+                    ((e.clientY - rect.top) / rect.height) * 100,
+                    contain,
+                  )
                   change({
                     pointer: true,
-                    x: pct((e.clientX - rect.left) / rect.width),
-                    y: pct((e.clientY - rect.top) / rect.height),
+                    x: Math.round(point.xPct),
+                    y: Math.round(point.yPct),
                   })
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img className="absolute inset-0 h-full w-full object-contain" alt="新闻配图" src={selected} />
-                {line.pointer && (
-                  <span
-                    className="absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-red-500 bg-red-400/20"
-                    style={{ left: line.x + '%', top: line.y + '%' }}
-                  />
-                )}
+                {line.pointer &&
+                  (() => {
+                    const size = imageSizeFromDataUrl(selected)
+                    const marker = mapImagePointToBox(
+                      line.x,
+                      line.y,
+                      containRect(562, 443, size?.width, size?.height),
+                    )
+                    return (
+                      <span
+                        className="absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-red-500 bg-red-400/20"
+                        style={{ left: marker.xPct + '%', top: marker.yPct + '%' }}
+                      />
+                    )
+                  })()}
               </button>
               <p className="hint">点击图片设置箭头落点。其他口播可以复用此图，分别标记重点。</p>
             </>

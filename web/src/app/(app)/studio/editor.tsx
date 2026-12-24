@@ -14,6 +14,15 @@ import { demo, fps, projectSchema, timeline, type Project, type Scene, type Soun
 import { Movie } from '@/lib/studio/movie'
 
 const motions = { push: '缓慢推进', pull: '缓慢拉远', pan: '向右平移', still: '固定镜头' }
+const STAGE_LABELS: Record<string, string> = {
+  queued: '排队中',
+  preparing: '准备素材',
+  voicing: '合成配音',
+  bundling: '打包渲染环境',
+  cover: '渲染封面',
+  rendering: '渲染视频',
+  done: '完成',
+}
 
 export function Editor({
   initial,
@@ -32,6 +41,8 @@ export function Editor({
   const [index, setIndex] = useState(0)
   const [busy, setBusy] = useState('')
   const [sounds, setSounds] = useState<Record<string, Sound>>({})
+  const [exportJob, setExportJob] = useState<{ id: string; stage: string; progress: number | null } | null>(null)
+  const [downloadUrl, setDownloadUrl] = useState('')
   const player = useRef<PlayerRef>(null)
   const picker = useRef<HTMLDialogElement>(null)
   const confirm = useConfirm()
@@ -51,6 +62,69 @@ export function Editor({
     current.addEventListener('frameupdate', sync)
     return () => current.removeEventListener('frameupdate', sync)
   }, [index, shots])
+
+  // Resume an export job from before a page reload.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const id = sessionStorage.getItem(storageKey + ':export')
+      if (id && !cancelled) setExportJob({ id, stage: '', progress: null })
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Async export job polling (studio export used to block the HTTP request).
+  useEffect(() => {
+    if (!exportJob) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      try {
+        const res = await fetch('/api/studio?id=' + exportJob!.id, { cache: 'no-store' })
+        if (!res.ok || res.redirected) throw Error('导出任务不可用，请重新登录或检查本机服务')
+        const result = await res.json()
+        if (cancelled) return
+        if (result.state === 'failed') throw Error(result.error || '导出失败，请检查本地 Chrome、语音与素材连接')
+        if (result.state === 'cancelled') {
+          sessionStorage.removeItem(storageKey + ':export')
+          setExportJob(null)
+          toast.info('导出已取消')
+          return
+        }
+        if (result.state === 'ready') {
+          sessionStorage.removeItem(storageKey + ':export')
+          setExportJob(null)
+          setDownloadUrl('/api/studio?id=' + exportJob!.id + '&download=1')
+          toast.success('导出完成，请点击下载 MP4')
+          return
+        }
+        setExportJob({ id: exportJob!.id, stage: result.stage || '', progress: result.progress })
+        timer = setTimeout(poll, 2000)
+      } catch (e) {
+        if (!cancelled) {
+          sessionStorage.removeItem(storageKey + ':export')
+          setExportJob(null)
+          toast.error(e instanceof Error ? e.message : '查询导出状态失败')
+        }
+      }
+    }
+    timer = setTimeout(poll, 800)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [exportJob, storageKey])
+
+  async function cancelExport() {
+    if (!exportJob) return
+    await fetch('/api/studio?id=' + exportJob.id, { method: 'DELETE' }).catch(() => {})
+    sessionStorage.removeItem(storageKey + ':export')
+    setExportJob(null)
+    toast.info('已请求取消导出')
+  }
 
   function update(patch: Partial<Project>) {
     player.current?.pause()
@@ -124,13 +198,11 @@ export function Editor({
         player.current?.seekTo(0)
         toast.success('旁白已就绪，点击播放试听')
       } else {
-        const url = URL.createObjectURL(await res.blob())
-        const a = document.createElement('a')
-        a.href = url
-        a.download = project.title + '.mp4'
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(url), 60000)
-        toast.success('视频已导出')
+        const { id } = await res.json()
+        sessionStorage.setItem(storageKey + ':export', id)
+        setDownloadUrl('')
+        setExportJob({ id, stage: 'queued', progress: null })
+        toast.info('已开始导出，可在右上角查看进度或取消')
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '操作失败')
@@ -152,10 +224,30 @@ export function Editor({
           <Save size={15} />
           保存草稿
         </button>
-        <button className="btn-primary" disabled={!local || !!busy || missing} onClick={() => run('export')}>
+        <button
+          className="btn-primary"
+          disabled={!local || !!busy || missing || !!exportJob}
+          onClick={() => run('export')}
+        >
           <Download size={16} />
-          {busy === 'export' ? '正在合成…' : '导出 MP4'}
+          {exportJob
+            ? (STAGE_LABELS[exportJob.stage] || '导出中') +
+              (exportJob.progress !== null ? ' ' + exportJob.progress + '%' : '…')
+            : busy === 'export'
+              ? '提交中…'
+              : '导出 MP4'}
         </button>
+        {exportJob && (
+          <button className="btn" onClick={() => void cancelExport()}>
+            取消导出
+          </button>
+        )}
+        {downloadUrl && (
+          <a href={downloadUrl} className="btn-primary" download={project.title + '.mp4'}>
+            <Download size={16} />
+            下载 MP4
+          </a>
+        )}
       </div>
       {!local && <p className="card mb-4 p-3 text-sm">在线支持编辑与画面预览。配音和导出需使用本地 Mac 版。</p>}
       {missing && <p className="mb-4 text-red-600">部分图片已失效，请从图库替换。</p>}

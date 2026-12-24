@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
-import { getProject, saveProject } from '@/lib/workspace/store'
+import { getProject, updateProject } from '@/lib/workspace/store'
 import { synthesizeProjectBlocks } from '@/lib/workspace/tts'
 
 type Params = { params: Promise<{ id: string }> }
@@ -24,12 +24,15 @@ export async function POST(request: Request, { params }: Params) {
       force: parsed.data.force,
     })
 
-    const next = await saveProject({
-      ...project,
-      blocks: project.blocks.map((block) =>
+    // Merge audio onto the latest on-disk blocks so edits saved during
+    // synthesis are not clobbered by this write-back.
+    const next = await updateProject(id, (current) => ({
+      ...current,
+      blocks: current.blocks.map((block) =>
         updatedBlocks[block.id] ? { ...block, audio: updatedBlocks[block.id] } : block,
       ),
-    })
+    }))
+    if (!next) return Response.json({ error: '项目不存在' }, { status: 404 })
 
     return Response.json(
       { project: next, synthesized, reused },

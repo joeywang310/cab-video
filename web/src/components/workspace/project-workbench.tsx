@@ -46,6 +46,7 @@ import {
   type AnnotationStyle,
   type AspectRatio,
   type BlockType,
+  type PackagingInfo,
   type CameraMotion,
   type MediaFit,
   type SceneBlock,
@@ -170,6 +171,15 @@ export function ProjectWorkbench({
   const [selectedId, setSelectedId] = useState<string>(initialProject.blocks[0]?.id ?? '')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Autosave race guards (B3): projectRef mirrors the latest local state
+  // synchronously, editSeq counts local edits, revisionRef is the last
+  // server revision we incorporated, saves serialize through saveChainRef.
+  const projectRef = useRef<VideoProject>(initialProject)
+  const editSeqRef = useRef(0)
+  const savedSeqRef = useRef(0)
+  const revisionRef = useRef(initialProject.revision ?? 0)
+  const saveChainRef = useRef<Promise<unknown>>(Promise.resolve())
+  const saveToDiskRef = useRef<((target?: VideoProject, silent?: boolean) => Promise<VideoProject | null>) | null>(null)
   const [busy, setBusy] = useState('')
   const [busySec, setBusySec] = useState(0)
 
@@ -185,11 +195,18 @@ export function ProjectWorkbench({
   // Export job state
   const [exportJob, setExportJob] = useState<{
     id: string
-    aspect: AspectRatio
     state: string
-    progress: number
+    stage: string
+    progress: number | null
     detail?: string
     error?: string
+    meta?: { aspect?: string }
+  } | null>(null)
+  // AI storyboard awaiting review (B4 gate): generated but not yet applied.
+  const [pendingPreview, setPendingPreview] = useState<{
+    title?: string
+    blocks: SceneBlock[]
+    packaging?: PackagingInfo
   } | null>(null)
 
   // Remotion Player refs
@@ -236,31 +253,93 @@ export function ProjectWorkbench({
 
   const voicedCount = project.blocks.filter((b) => Boolean(b.audio?.file)).length
 
-  // Persist project to local disk
+  // Apply a server-returned project as the new local truth (explicit
+  // operations: generate/voice/assets). Keeps revision tracking in sync.
+  const applyServerProject = useCallback((next: VideoProject) => {
+    projectRef.current = next
+    revisionRef.current = next.revision ?? revisionRef.current
+    savedSeqRef.current = editSeqRef.current
+    setProject(next)
+    setDirty(false)
+  }, [])
+
+  // Persist project to local disk. Serialized + revision-checked: a save
+  // that was in flight while the user kept editing must not overwrite the
+  // newer local edits or clear dirty (the old autosave race). On 409
+  // (export write-back / another tab landed first) merge server exports,
+  // adopt the new revision and retry once with local content intact.
   const saveToDisk = useCallback(
-    async (targetProject: VideoProject = project, silent = false) => {
-      setSaving(true)
-      try {
-        const res = await fetch(`/api/projects/${targetProject.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(targetProject),
-        })
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || '保存失败')
-        setProject(data.project)
-        setDirty(false)
-        if (!silent) toast.success('工程已保存')
-        return data.project as VideoProject
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : '保存失败')
-        return null
-      } finally {
-        setSaving(false)
+    (targetProject?: VideoProject, silent = false): Promise<VideoProject | null> => {
+      const run = async (): Promise<VideoProject | null> => {
+        let snapshot = targetProject ?? projectRef.current
+        const seqAtSnapshot = editSeqRef.current
+        setSaving(true)
+        try {
+          let baseRevision = revisionRef.current
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const res = await fetch(`/api/projects/${snapshot.id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...snapshot, revision: baseRevision }),
+            })
+            const data = await res.json().catch(() => ({}))
+            if (res.status === 409 && data.project) {
+              const server = data.project as VideoProject
+              const known = new Set(snapshot.exports.map((e) => e.id))
+              snapshot = {
+                ...snapshot,
+                exports: [...snapshot.exports, ...server.exports.filter((e) => !known.has(e.id))],
+              }
+              baseRevision = server.revision
+              revisionRef.current = server.revision
+              continue
+            }
+            if (!res.ok) throw new Error(data.error || '保存失败')
+            const saved = data.project as VideoProject
+            revisionRef.current = saved.revision
+            if (editSeqRef.current === seqAtSnapshot) {
+              projectRef.current = saved
+              savedSeqRef.current = seqAtSnapshot
+              setProject(saved)
+              setDirty(false)
+            } else {
+              // Newer edits happened during the flight: keep them, sync
+              // revision/exports only, stay dirty and save again shortly.
+              const known = new Set(projectRef.current.exports.map((e) => e.id))
+              const local: VideoProject = {
+                ...projectRef.current,
+                revision: saved.revision,
+                exports: [
+                  ...projectRef.current.exports,
+                  ...saved.exports.filter((e) => !known.has(e.id)),
+                ],
+              }
+              projectRef.current = local
+              setProject(local)
+              setDirty(true)
+              setTimeout(() => void saveToDiskRef.current?.(undefined, true), 400)
+            }
+            if (!silent) toast.success('工程已保存')
+            return saved
+          }
+          throw new Error('保存冲突，请重试')
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : '保存失败')
+          return null
+        } finally {
+          setSaving(false)
+        }
       }
+      const chained = saveChainRef.current.then(run, run)
+      saveChainRef.current = chained.catch(() => null)
+      return chained
     },
-    [project],
+    [],
   )
+
+  useEffect(() => {
+    saveToDiskRef.current = saveToDisk
+  }, [saveToDisk])
 
   // Live elapsed timer for long AI / voice operations
   useEffect(() => {
@@ -302,9 +381,27 @@ export function ProjectWorkbench({
     }
   }, [step, timeline.totalFrames])
 
+  // Resume polling an export that was already running (page reload / restart).
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch(`/api/projects/${initialProject.id}/export`, { cache: 'no-store' })
+        const data = await res.json()
+        if (!cancelled && res.ok && data.active) setExportJob(data.active)
+      } catch {
+        // no active job is the common case
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Poll export progress
   useEffect(() => {
-    if (!exportJob || exportJob.state === 'ready' || exportJob.state === 'failed') return
+    if (!exportJob || ['ready', 'failed', 'cancelled'].includes(exportJob.state)) return
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
@@ -316,9 +413,27 @@ export function ProjectWorkbench({
         if (data.job.state === 'ready') {
           toast.success('导出完成！MP4、封面 PNG 和 SRT 字幕已就绪')
           const refreshed = await fetch(`/api/projects/${project.id}`, { cache: 'no-store' }).then((r) => r.json())
-          if (refreshed.project) setProject(refreshed.project)
+          if (refreshed.project) {
+            if (editSeqRef.current === savedSeqRef.current) {
+              applyServerProject(refreshed.project)
+            } else {
+              // Unsaved local edits: merge only exports/revision, never clobber.
+              const server = refreshed.project as VideoProject
+              const known = new Set(projectRef.current.exports.map((e) => e.id))
+              const local: VideoProject = {
+                ...projectRef.current,
+                revision: server.revision,
+                exports: [...server.exports.filter((e) => !known.has(e.id)), ...projectRef.current.exports],
+              }
+              projectRef.current = local
+              revisionRef.current = server.revision
+              setProject(local)
+            }
+          }
         } else if (data.job.state === 'failed') {
           toast.error(data.job.error || '导出失败')
+        } else if (data.job.state === 'cancelled') {
+          toast.info('导出已取消')
         }
       } catch (err) {
         if (!cancelled) {
@@ -331,10 +446,13 @@ export function ProjectWorkbench({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [exportJob, project.id])
+  }, [exportJob, project.id, applyServerProject])
 
   function mutate(updater: (prev: VideoProject) => VideoProject) {
-    setProject((prev) => updater(prev))
+    const next = updater(projectRef.current)
+    projectRef.current = next
+    editSeqRef.current++
+    setProject(next)
     setDirty(true)
   }
 
@@ -359,7 +477,7 @@ export function ProjectWorkbench({
           : project.voiceConfig.primaryName,
       mood: type === 'hook' ? 'spark' : 'natural',
       sfx: type === 'prompt' ? 'type' : type === 'benchmark' ? 'ding' : 'pop',
-      seed: 42 + project.blocks.length,
+      seed: 42,
     })
     mutate((prev) => ({ ...prev, blocks: [...prev.blocks, newBlk] }))
     setSelectedId(newBlk.id)
@@ -392,7 +510,7 @@ export function ProjectWorkbench({
     if (!urlInput.trim()) return toast.error('请先粘贴网页或 GitHub 链接')
     setBusy('正在抓取网页与项目正文…')
     try {
-      if (dirty) await saveToDisk(project, true)
+      if (dirty) await saveToDisk(undefined, true)
       const res = await fetch(`/api/projects/${project.id}/ingest`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -400,8 +518,7 @@ export function ProjectWorkbench({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '抓取失败')
-      setProject(data.project)
-      setDirty(false)
+      applyServerProject(data.project)
       toast.success(`已提取 ${data.fetchedChars} 字原文素材`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '抓取失败')
@@ -417,7 +534,7 @@ export function ProjectWorkbench({
     if (!list.length) return
     setBusy(`正在上传 ${list.length} 个素材文件…`)
     try {
-      if (dirty) await saveToDisk(project, true)
+      if (dirty) await saveToDisk(undefined, true)
       let latest = project
       let uploaded = 0
       for (const file of list) {
@@ -436,8 +553,7 @@ export function ProjectWorkbench({
         latest = data.project
         uploaded++
       }
-      setProject(latest)
-      setDirty(false)
+      applyServerProject(latest)
       toast.success(`已添加 ${uploaded} 个素材到本地素材池`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '上传素材失败')
@@ -450,10 +566,11 @@ export function ProjectWorkbench({
     const ok = await confirm({ title: '从工程删除此素材？', description: '关联它的分镜会取消绑定。', destructive: true })
     if (!ok) return
     try {
+      if (dirty) await saveToDisk(undefined, true)
       const res = await fetch(`/api/projects/${project.id}/assets?assetId=${assetId}`, { method: 'DELETE' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '删除失败')
-      setProject(data.project)
+      applyServerProject(data.project)
       toast.success('已删除素材')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除失败')
@@ -463,7 +580,7 @@ export function ProjectWorkbench({
   async function handleDescribeAsset(assetId: string) {
     setBusy('AI 识图连接器正在分析截图内容…')
     try {
-      if (dirty) await saveToDisk(project, true)
+      if (dirty) await saveToDisk(undefined, true)
       const res = await fetch(`/api/projects/${project.id}/assets/describe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -471,8 +588,7 @@ export function ProjectWorkbench({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'AI 识图失败')
-      setProject(data.project)
-      setDirty(false)
+      applyServerProject(data.project)
       toast.success('已生成截图摘要')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'AI 识图失败')
@@ -485,8 +601,8 @@ export function ProjectWorkbench({
   async function handleGenerate(mode: 'full' | 'rewrite-block' | 'packaging' | 'choreograph', blockId?: string) {
     if (mode === 'full') {
       const ok = await confirm({
-        title: '用 AI 根据素材重写整套分镜？',
-        description: '将根据当前主题模板和素材池生成新的分镜流、读音文本和封面文案，原分镜会被替换。',
+        title: '用 AI 根据素材生成整套分镜？',
+        description: '生成结果会先进入分镜审校表（口播/强调/画面/预估时长），你确认后才替换当前分镜，不会直接覆盖。',
       })
       if (!ok) return
     }
@@ -500,7 +616,7 @@ export function ProjectWorkbench({
             : 'AI 正在重写当前分镜…',
     )
     try {
-      const saved = dirty ? await saveToDisk(project, true) : project
+      const saved = dirty ? await saveToDisk(undefined, true) : project
       if (!saved) return
       const res = await fetch(`/api/projects/${project.id}/generate`, {
         method: 'POST',
@@ -515,14 +631,15 @@ export function ProjectWorkbench({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '生成失败')
-      setProject(data.project)
-      setDirty(false)
       const directorTag = data.director?.usedMultimodal ? `（多模态看图 · ${data.director.modelUsed}）` : ''
       if (mode === 'full') {
-        setSelectedId(data.project.blocks[0]?.id ?? '')
-        setStep(2)
-        toast.success(`已生成 ${data.project.blocks.length} 块结构化分镜${directorTag}`)
-      } else if (mode === 'choreograph') {
+        // Storyboard review gate: hold as pending preview, don't overwrite.
+        setPendingPreview(data.preview)
+        toast.success(`已生成 ${data.preview.blocks.length} 块分镜${directorTag}，请审校后确认应用`)
+        return
+      }
+      applyServerProject(data.project)
+      if (mode === 'choreograph') {
         toast.success(`AI 视觉导演已完成全片编排${directorTag}，原有配音已完整保留！`)
       } else if (mode === 'packaging') {
         toast.success('封面文案与爆款标题已更新')
@@ -537,11 +654,35 @@ export function ProjectWorkbench({
     }
   }
 
+  async function handleApplyPreview() {
+    if (!pendingPreview) return
+    setBusy('正在应用已确认的分镜…')
+    try {
+      if (dirty) await saveToDisk(undefined, true)
+      const res = await fetch(`/api/projects/${project.id}/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'apply-preview', preview: pendingPreview }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || '应用分镜失败')
+      applyServerProject(data.project)
+      setPendingPreview(null)
+      setSelectedId(data.project.blocks[0]?.id ?? '')
+      setStep(2)
+      toast.success('分镜已应用，可以开始配音了')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '应用分镜失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
   // Step 3: Voice Synthesis (all blocks or single block, supports seed re-roll)
   async function handleSynthesize(blockIds?: string[], force = false) {
     setBusy(blockIds?.length ? '正在为当前分镜合成语音…' : '正在批量合成全片语音（单次加载 Qwen3-TTS 模型）…')
     try {
-      const saved = dirty ? await saveToDisk(project, true) : project
+      const saved = dirty ? await saveToDisk(undefined, true) : project
       if (!saved) return
       const res = await fetch(`/api/projects/${project.id}/voice`, {
         method: 'POST',
@@ -550,8 +691,7 @@ export function ProjectWorkbench({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '配音合成失败')
-      setProject(data.project)
-      setDirty(false)
+      applyServerProject(data.project)
       toast.success(`配音完成：新合成 ${data.synthesized} 段，复用缓存 ${data.reused} 段`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '配音失败')
@@ -566,6 +706,8 @@ export function ProjectWorkbench({
       ...project,
       blocks: project.blocks.map((b) => (b.id === block.id ? { ...b, seed: nextSeed } : b)),
     }
+    projectRef.current = nextProject
+    editSeqRef.current++
     setProject(nextProject)
     const saved = await saveToDisk(nextProject, true)
     if (!saved) return
@@ -578,8 +720,7 @@ export function ProjectWorkbench({
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '抽卡配音失败')
-      setProject(data.project)
-      setDirty(false)
+      applyServerProject(data.project)
       toast.success(`已用新种子 #${nextSeed} 重新合成，点击试听`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '抽卡配音失败')
@@ -591,7 +732,7 @@ export function ProjectWorkbench({
   // Step 4: Trigger Export
   async function handleExport(aspect: AspectRatio) {
     try {
-      const saved = dirty ? await saveToDisk(project, true) : project
+      const saved = dirty ? await saveToDisk(undefined, true) : project
       if (!saved) return
       const res = await fetch(`/api/projects/${project.id}/export`, {
         method: 'POST',
@@ -605,6 +746,12 @@ export function ProjectWorkbench({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导出失败')
     }
+  }
+
+  async function handleCancelExport() {
+    if (!exportJob) return
+    await fetch(`/api/projects/${project.id}/export?jobId=${exportJob.id}`, { method: 'DELETE' }).catch(() => {})
+    toast.info('已请求取消导出')
   }
 
   // Helper: single-block preview props for Step 2 right pane
@@ -718,6 +865,77 @@ export function ProjectWorkbench({
       {/* ===================================================================== */}
       {/* STEP 1: MATERIAL INGEST & ASSETS                                      */}
       {/* ===================================================================== */}
+      {/* Storyboard review gate (B4): generated storyboard awaiting confirmation */}
+      {pendingPreview ? (
+        <section className="card space-y-3 border-primary/40 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <strong className="text-sm">分镜审校 · {pendingPreview.title || project.title}</strong>
+            <span className="text-xs text-neutral-500">
+              共 {pendingPreview.blocks.length} 块 · 预估总时长{' '}
+              {formatSec(computeTimeline({ ...project, blocks: pendingPreview.blocks }).totalSec)}
+              （按口播字数估算，配音后以实际音频为准）。确认前不会替换当前分镜，也不会开始配音。
+            </span>
+            <span className="ml-auto flex gap-2">
+              <button type="button" className="btn py-1.5 text-xs" disabled={!!busy} onClick={() => setPendingPreview(null)}>
+                放弃这版
+              </button>
+              <button type="button" className="btn-primary py-1.5 text-xs" disabled={!!busy} onClick={() => void handleApplyPreview()}>
+                <CheckCircle2 size={14} />
+                确认应用分镜
+              </button>
+            </span>
+          </div>
+          <div className="max-h-[420px] overflow-auto rounded-xl border border-neutral-200">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-neutral-50 text-neutral-500">
+                <tr>
+                  <th className="px-3 py-2 font-medium">#</th>
+                  <th className="px-3 py-2 font-medium">口播</th>
+                  <th className="px-3 py-2 font-medium">强调</th>
+                  <th className="px-3 py-2 font-medium">画面</th>
+                  <th className="px-3 py-2 font-medium">预估时长</th>
+                </tr>
+              </thead>
+              <tbody>
+                {computeTimeline({ ...project, blocks: pendingPreview.blocks }).entries.map((entry, i) => (
+                  <tr key={entry.block.id} className="border-t border-neutral-100 align-top">
+                    <td className="px-3 py-2 text-neutral-400">{i + 1}</td>
+                    <td className="max-w-[420px] px-3 py-2">
+                      <div>{entry.block.text}</div>
+                      {entry.block.spokenText && entry.block.spokenText !== entry.block.text ? (
+                        <div className="mt-0.5 text-neutral-400">读音：{entry.block.spokenText}</div>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2 font-semibold text-primary">{entry.block.emphasis || '—'}</td>
+                    <td className="px-3 py-2">
+                      <div>
+                        {BLOCK_CATALOG[entry.block.type]?.name || entry.block.type}
+                        {entry.block.headline ? ` · ${entry.block.headline}` : ''}
+                      </div>
+                      {entry.block.assetId ? (
+                        <div className="mt-0.5 text-neutral-400">
+                          素材：{project.assets.find((a) => a.id === entry.block.assetId)?.name || entry.block.assetId}
+                        </div>
+                      ) : null}
+                      {entry.block.motionReason ? (
+                        <div className="mt-0.5 text-neutral-400">{entry.block.motionReason}</div>
+                      ) : null}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 tabular-nums">{entry.durationSec.toFixed(1)}s</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {pendingPreview.packaging?.coverTitle ? (
+            <p className="text-xs text-neutral-500">
+              封面文案：{pendingPreview.packaging.coverTitle}
+              {pendingPreview.packaging.coverSubtitle ? ` · ${pendingPreview.packaging.coverSubtitle}` : ''}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
       {step === 1 ? (
         <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
           <section className="card space-y-4 p-5">
@@ -2142,11 +2360,11 @@ export function ProjectWorkbench({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-[11px] text-neutral-500">Qwen 情感语气</label>
+                      <label className="mb-1 block text-[11px] text-neutral-500">Qwen 情感语气{block.voiceOverride ? '（本块单独设置）' : '（默认全片统一，改动后本块单独生效）'}</label>
                       <select
                         className="input py-1.5 text-xs"
                         value={block.mood}
-                        onChange={(e) => updateBlock(block.id, { mood: e.target.value as VoiceMood })}
+                        onChange={(e) => updateBlock(block.id, { mood: e.target.value as VoiceMood, voiceOverride: true })}
                       >
                         {Object.entries(MOOD_LABELS).map(([k, v]) => (
                           <option key={k} value={k}>
@@ -2168,7 +2386,7 @@ export function ProjectWorkbench({
                         disabled={block.mood === 'natural'}
                         className="mt-1.5 w-full"
                         value={block.strength}
-                        onChange={(e) => updateBlock(block.id, { strength: Number(e.target.value) })}
+                        onChange={(e) => updateBlock(block.id, { strength: Number(e.target.value), voiceOverride: true })}
                       />
                     </div>
 
@@ -2183,7 +2401,7 @@ export function ProjectWorkbench({
                         step={0.02}
                         className="mt-1.5 w-full"
                         value={block.tempo}
-                        onChange={(e) => updateBlock(block.id, { tempo: Number(e.target.value) })}
+                        onChange={(e) => updateBlock(block.id, { tempo: Number(e.target.value), voiceOverride: true })}
                       />
                     </div>
 
@@ -2395,33 +2613,51 @@ export function ProjectWorkbench({
                 <span className="text-xs text-neutral-500">未配音段落会自动补齐</span>
               </div>
 
-              {exportJob && !['ready', 'failed'].includes(exportJob.state) ? (
+              {exportJob && !['ready', 'failed', 'cancelled'].includes(exportJob.state) ? (
                 <div className="rounded-xl border border-primary/30 bg-violet-50 p-3.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-primary">
                     <span className="flex items-center gap-1.5">
                       <Loader2 size={14} className="animate-spin" />
                       {exportJob.detail ||
-                        (exportJob.state === 'voicing'
-                          ? '正在补齐语音…'
-                          : exportJob.state === 'bundling'
-                            ? '正在打包 Remotion…'
-                            : `正在渲染 ${exportJob.aspect} 成片与封面…`)}
+                        (exportJob.stage === 'queued'
+                          ? '排队等待渲染…'
+                          : exportJob.stage === 'voicing'
+                            ? '正在补齐语音…'
+                            : exportJob.stage === 'bundling'
+                              ? '正在打包 Remotion…'
+                              : exportJob.stage === 'cover'
+                                ? '正在渲染高清封面 PNG…'
+                                : `正在渲染 ${exportJob.meta?.aspect || ''} 成片…`)}
                     </span>
-                    <span className="font-mono">{exportJob.progress}%</span>
+                    <span className="flex items-center gap-2">
+                      {exportJob.progress !== null ? (
+                        <span className="font-mono">{exportJob.progress}%</span>
+                      ) : null}
+                      <button type="button" className="btn py-0.5 text-[11px]" onClick={() => void handleCancelExport()}>
+                        取消导出
+                      </button>
+                    </span>
                   </div>
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-white">
-                    <div
-                      className="h-full bg-primary transition-all"
-                      style={{ width: `${exportJob.progress}%` }}
-                    />
-                  </div>
+                  {exportJob.progress !== null ? (
+                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-white">
+                      <div
+                        className="h-full bg-primary transition-all"
+                        style={{ width: `${exportJob.progress}%` }}
+                      />
+                    </div>
+                  ) : null}
                 </div>
+              ) : null}
+              {exportJob?.state === 'failed' && exportJob.error ? (
+                <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                  上次导出失败：{exportJob.error}
+                </p>
               ) : null}
 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={!local || Boolean(exportJob && !['ready', 'failed'].includes(exportJob.state))}
+                  disabled={!local || Boolean(exportJob && !['ready', 'failed', 'cancelled'].includes(exportJob.state))}
                   onClick={() => void handleExport('9:16')}
                   className="btn-primary py-2.5 text-xs"
                 >
@@ -2430,7 +2666,7 @@ export function ProjectWorkbench({
                 </button>
                 <button
                   type="button"
-                  disabled={!local || Boolean(exportJob && !['ready', 'failed'].includes(exportJob.state))}
+                  disabled={!local || Boolean(exportJob && !['ready', 'failed', 'cancelled'].includes(exportJob.state))}
                   onClick={() => void handleExport('16:9')}
                   className="btn py-2.5 text-xs"
                 >

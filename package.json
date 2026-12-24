@@ -1,5 +1,5 @@
 {
  "name":"cab-video","private":true,
  "packageManager":"pnpm@10.30.3",
- "scripts":{"dev":"node launch.mjs","dev:cab":"node launch.mjs --cab","build":"pnpm --dir web build","lint":"pnpm --dir web lint","setup":"pnpm --dir web install --frozen-lockfile","voice":"cd voice-studio && ./voice"}
+ "scripts":{"dev":"node launch.mjs","dev:cab":"node launch.mjs --cab","build":"pnpm --dir web build","lint":"pnpm --dir web lint","test":"pnpm --dir web test","setup":"pnpm --dir web install --frozen-lockfile","voice":"cd voice-studio && ./voice"}
 }

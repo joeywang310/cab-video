@@ -1,6 +1,6 @@
 import { editorAccess } from '@/lib/access'
 import { projectSchema } from '@/lib/workspace/schema'
-import { deleteProject, getProject, saveProject } from '@/lib/workspace/store'
+import { deleteProject, getProject, RevisionConflictError, saveProject } from '@/lib/workspace/store'
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -26,8 +26,23 @@ export async function PUT(request: Request, { params }: Params) {
       { status: 400 },
     )
   }
-  const saved = await saveProject(parsed.data)
-  return Response.json({ project: saved }, { headers: { 'Cache-Control': 'no-store' } })
+  // The client's snapshot carries the revision its edits were based on.
+  // A mismatch means something newer landed meanwhile (another tab, export
+  // write-back, voice synthesis): reject with 409 + the current project so
+  // the client can merge server-only fields and retry without losing edits.
+  const baseRevision = typeof body?.revision === 'number' ? body.revision : undefined
+  try {
+    const saved = await saveProject(parsed.data, { baseRevision })
+    return Response.json({ project: saved }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return Response.json(
+        { error: err.message, revision: err.current.revision, project: err.current },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
+    throw err
+  }
 }
 
 export async function DELETE(_request: Request, { params }: Params) {

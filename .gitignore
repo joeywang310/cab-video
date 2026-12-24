@@ -47,3 +47,7 @@ next-env.d.ts
 
 # local video projects workspace
 /projects/
+
+# 本地运行时缓存与任务
+/.speech-cache/
+/.cab-jobs/

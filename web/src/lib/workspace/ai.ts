@@ -141,15 +141,4 @@ export async function describeImageWithAi(input: {
   })
 }
 
-export function extractJsonObject(raw: string): unknown {
-  const cleaned = raw
-    .replace(/```(?:json)?/gi, '')
-    .replace(/\\(\[|\])/g, '$1')
-    .trim()
-  const start = cleaned.indexOf('{')
-  const end = cleaned.lastIndexOf('}')
-  if (start < 0 || end <= start) {
-    throw new Error('模型输出中未找到有效 JSON')
-  }
-  return JSON.parse(cleaned.slice(start, end + 1))
-}
+export { extractJsonObject, looksTruncatedJson } from '../shared/ai-json'

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
-import { getProject, saveProject } from '@/lib/workspace/store'
+import { getProject, updateProject } from '@/lib/workspace/store'
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -115,9 +115,9 @@ export async function POST(request: Request, { params }: Params) {
       text = parsedHtml.text
     }
 
-    const updated = await saveProject({
-      ...project,
-      title: project.title.includes('· 202') && title ? title.slice(0, 60) : project.title,
+    const updated = await updateProject(id, (current) => ({
+      ...current,
+      title: current.title.includes('· 202') && title ? title.slice(0, 60) : current.title,
       source: {
         url: target.toString(),
         sourceAuthor: author.slice(0, 80),
@@ -125,7 +125,8 @@ export async function POST(request: Request, { params }: Params) {
         rawText: text.slice(0, 18000),
         fetchedAt: new Date().toISOString(),
       },
-    })
+    }))
+    if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
 
     return Response.json({ project: updated, fetchedChars: text.length })
   } catch (err) {

@@ -2,18 +2,20 @@ import { readFile } from 'node:fs/promises'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
-import { extractJsonObject, generateAiMultimodal, generateAiText } from '@/lib/workspace/ai'
+import { extractJsonObject, generateAiMultimodal, generateAiText, looksTruncatedJson } from '@/lib/workspace/ai'
 import { WORKFLOWS } from '@/lib/workspace/blueprints'
 import { buildMotionManualPrompt, sanitizeChoreographyBlocks } from '@/lib/workspace/motion-registry'
 import { applyPronunciation } from '@/lib/workspace/pronunciation'
 import {
   annotationStyleSchema,
   benchmarkRowSchema,
+  blockSchema,
   blockTypeSchema,
   cameraMotionSchema,
   checklistItemSchema,
   createBlock,
   mediaFitSchema,
+  packagingSchema,
   pipelineStepSchema,
   sfxTypeSchema,
   statItemSchema,
@@ -21,7 +23,7 @@ import {
   type ProjectAsset,
   type VoiceMood,
 } from '@/lib/workspace/schema'
-import { getProject, projectFilePath, saveProject } from '@/lib/workspace/store'
+import { getProject, projectFilePath, updateProject } from '@/lib/workspace/store'
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -54,15 +56,12 @@ async function loadAssetImagesForDirector(
   return results
 }
 
-/** Mood-aware default tempo & pause (aligned with Voice Studio video.py recommendations) */
-const MOOD_TEMPO_DEFAULTS: Record<VoiceMood, number> = {
-  spark: 1.09,
-  natural: 1.03,
-  wonder: 0.98,
-  hush: 0.95,
-  tender: 0.94,
-}
-
+/**
+ * Pause defaults by mood. Tempo/mood are NOT differentiated per block by
+ * default (A1): narration uses the project defaults so adjacent blocks don't
+ * jump in tone/speed; a block only deviates when explicitly marked
+ * `voiceOverride: true`.
+ */
 const MOOD_PAUSE_DEFAULTS: Record<VoiceMood, number> = {
   spark: 170,
   natural: 220,
@@ -71,12 +70,19 @@ const MOOD_PAUSE_DEFAULTS: Record<VoiceMood, number> = {
   tender: 340,
 }
 
+const previewSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+  blocks: z.array(blockSchema).min(1).max(40),
+  packaging: packagingSchema.optional(),
+})
+
 const requestSchema = z.object({
-  mode: z.enum(['full', 'rewrite-block', 'packaging', 'choreograph']).default('full'),
+  mode: z.enum(['full', 'rewrite-block', 'packaging', 'choreograph', 'apply-preview']).default('full'),
   providerId: z.string().optional(),
   visionProviderId: z.string().optional(),
   blockId: z.string().optional(),
   instruction: z.string().max(400).optional(),
+  preview: previewSchema.optional(),
 })
 
 const aiBlockSchema = z.object({
@@ -92,6 +98,7 @@ const aiBlockSchema = z.object({
   mood: voiceMoodSchema.optional(),
   strength: z.number().min(0).max(2).optional(),
   tempo: z.number().min(0.8).max(1.2).optional(),
+  voiceOverride: z.boolean().optional(),
   pauseMs: z.number().int().min(0).max(2500).optional(),
   assetId: z.string().optional(),
   focusX: z.number().min(0).max(100).optional(),
@@ -118,6 +125,11 @@ const aiBlockSchema = z.object({
   checklist: z.array(checklistItemSchema).max(5).optional(),
   sfx: sfxTypeSchema.optional(),
 })
+
+/** Single-block rewrite asks for an incremental patch, not a full 30-field block. */
+const aiBlockPatchSchema = aiBlockSchema
+  .partial()
+  .refine((patch) => Object.keys(patch).length > 0, { message: 'patch 不能为空，至少返回一个要修改的字段' })
 
 const choreographBlockSchema = z.object({
   id: z.string().min(1).max(64),
@@ -171,6 +183,66 @@ const fullScriptSchema = z.object({
     .optional(),
 })
 
+/**
+ * Parse + zod-validate model JSON with one automatic repair round (B4):
+ * local repair first (fences/prose/trailing commas/control chars via
+ * extractJsonObject), then — only if that still fails — the validation
+ * errors are fed back to the model once to return corrected JSON.
+ * Truncation (maxTokens) is called out explicitly in both the repair
+ * prompt and the final error so it doesn't read as a generic parse failure.
+ */
+async function parseAiJsonWithRepair<T>(
+  raw: string,
+  schema: z.ZodType<T>,
+  opts: { providerId?: string; label: string },
+): Promise<T> {
+  const attempt = (text: string): { ok: true; value: T } | { ok: false; problem: string } => {
+    let json: unknown
+    try {
+      json = extractJsonObject(text)
+    } catch (err) {
+      return { ok: false, problem: err instanceof Error ? err.message : 'JSON 解析失败' }
+    }
+    const parsed = schema.safeParse(json)
+    if (parsed.success) return { ok: true, value: parsed.data }
+    const issues = parsed.error.issues
+      .slice(0, 12)
+      .map((issue) => `- ${issue.path.join('.') || '(根)'}: ${issue.message}`)
+      .join('\n')
+    return { ok: false, problem: `字段校验失败：\n${issues}` }
+  }
+
+  const first = attempt(raw)
+  if (first.ok) return first.value
+
+  const truncated = looksTruncatedJson(raw)
+  let repairedRaw: string
+  try {
+    repairedRaw = await generateAiText({
+      providerId: opts.providerId,
+      system:
+        '你是 JSON 修复器。用户会给你一段模型输出和它的校验错误。只返回修正后的完整 JSON 对象，不要任何解释、不要 markdown 代码块。' +
+        '保留原内容意图，只修结构与字段问题：补齐缺失字段、修正类型与超限长度、删除不合法字段。' +
+        (truncated
+          ? '原输出疑似被长度上限截断：请补全未写完的部分，并适当压缩各字段长度（尤其是长文本字段），确保 JSON 完整闭合。'
+          : ''),
+      user: `校验错误：\n${first.problem}\n\n原始输出：\n${raw.slice(0, 12000)}`,
+      maxTokens: 8192,
+    })
+  } catch {
+    throw new Error(
+      `${opts.label}失败：${first.problem}` +
+        (truncated ? '（输出疑似被 maxTokens 截断，请减少素材或分镜数量后重试）' : ''),
+    )
+  }
+  const second = attempt(repairedRaw)
+  if (second.ok) return second.value
+  throw new Error(
+    `${opts.label}失败（自动修复重试后仍不通过）：${second.problem}` +
+      (truncated ? '。原输出疑似被 maxTokens 截断，请减少素材长度或分镜数量后重试' : '。请重试或更换模型'),
+  )
+}
+
 export async function POST(request: Request, { params }: Params) {
   await editorAccess()
   const { id } = await params
@@ -179,7 +251,7 @@ export async function POST(request: Request, { params }: Params) {
 
   const parsedReq = requestSchema.safeParse(await request.json().catch(() => ({})))
   if (!parsedReq.success) return Response.json({ error: '生成请求参数无效' }, { status: 400 })
-  const { mode, providerId, visionProviderId, blockId, instruction } = parsedReq.data
+  const { mode, providerId, visionProviderId, blockId, instruction, preview } = parsedReq.data
   const blueprint = WORKFLOWS[project.workflow]
   const validAssetIds = new Set(project.assets.map((a) => a.id))
   const motionManual = buildMotionManualPrompt(blueprint.allowedBlocks, project.aspect)
@@ -195,6 +267,37 @@ export async function POST(request: Request, { params }: Params) {
   }))
 
   try {
+    if (mode === 'apply-preview') {
+      // Storyboard review gate (B4): a full generation first returns a
+      // preview for the user to inspect; only this explicit apply persists
+      // it. Re-validate/clamp everything server-side — the preview round
+      // -tripped through the client and is not trusted.
+      if (!preview) return Response.json({ error: '缺少待确认的分镜预览' }, { status: 400 })
+      const clamped = preview.blocks.map((b) => ({
+        ...b,
+        type: blueprint.allowedBlocks.includes(b.type) ? b.type : ('spotlight' as const),
+        assetId: b.assetId && validAssetIds.has(b.assetId) ? b.assetId : '',
+        audio: undefined,
+      }))
+      const sanitized = sanitizeChoreographyBlocks(clamped, validAssetIds)
+      const updated = await updateProject(id, (current) => ({
+        ...current,
+        title: preview.title || current.title,
+        blocks: sanitized,
+        packaging: preview.packaging
+          ? {
+              ...preview.packaging,
+              coverAssetId:
+                preview.packaging.coverAssetId && validAssetIds.has(preview.packaging.coverAssetId)
+                  ? preview.packaging.coverAssetId
+                  : current.packaging.coverAssetId || current.assets.find((a) => a.kind === 'image')?.id || '',
+            }
+          : current.packaging,
+      }))
+      if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
+      return Response.json({ project: updated })
+    }
+
     if (mode === 'choreograph') {
       // Multimodal visual director pass: sees BOTH all uploaded images AND the motion dictionary,
       // then selects the exact block type, visual payload, camera motion, annotation style & rationale
@@ -274,7 +377,7 @@ ${motionManual}
         maxTokens: 8192,
       })
 
-      const planned = choreographSchema.parse(extractJsonObject(raw))
+      const planned = await parseAiJsonWithRepair(raw, choreographSchema, { providerId, label: 'AI 视觉编排' })
       const planMap = new Map(planned.blocks.map((b) => [b.id, b]))
       const merged = project.blocks.map((orig) => {
         const plan = planMap.get(orig.id)
@@ -302,6 +405,7 @@ ${motionManual}
           mood: orig.mood,
           strength: orig.strength,
           tempo: orig.tempo,
+          voiceOverride: orig.voiceOverride,
           pauseMs: orig.pauseMs,
           seed: orig.seed,
           audio: orig.audio,
@@ -309,7 +413,8 @@ ${motionManual}
       })
 
       const sanitized = sanitizeChoreographyBlocks(merged, validAssetIds)
-      const updated = await saveProject({ ...project, blocks: sanitized })
+      const updated = await updateProject(id, (current) => ({ ...current, blocks: sanitized }))
+      if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
       return Response.json({ project: updated, director: { usedMultimodal, modelUsed } })
     }
 
@@ -331,14 +436,15 @@ ${motionManual}
         maxTokens: 1200,
       })
       const pkgSchema = fullScriptSchema.shape.packaging.unwrap()
-      const pkg = pkgSchema.parse(extractJsonObject(raw))
-      const updated = await saveProject({
-        ...project,
+      const pkg = await parseAiJsonWithRepair(raw, pkgSchema, { providerId, label: 'AI 封面文案生成' })
+      const updated = await updateProject(id, (current) => ({
+        ...current,
         packaging: {
-          ...project.packaging,
+          ...current.packaging,
           ...pkg,
         },
-      })
+      }))
+      if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
       return Response.json({ project: updated })
     }
 
@@ -354,7 +460,7 @@ ${motionManual}
 
 ${motionManual}
 
-现在请只重写指定的一块分镜，保持上下文连贯。严格返回单个分镜的 JSON 对象（包含 type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。其中 spokenText 必须将所有数字/小数/英文缩写转为中文口播读法，tempo 按 mood 给差异化语速（0.92~1.12）。`,
+现在请只重写指定的一块分镜，保持上下文连贯。严格返回增量 patch JSON 对象：只包含需要修改的字段，未修改的字段不要返回（可用字段：type, kicker, headline, emphasis, note, text, spokenText, speakerSide, mood, strength, tempo, pauseMs, assetId, cameraMotion, annotationStyle, calloutLabel, focusZoom, focusX, focusY, focusRadius, mediaFit, motionReason, stats, steps, checklist, codeTitle, code, highlightLines, beforeLabel, beforeText, afterLabel, afterText, benchmarkUnit, benchmarks, sfx）。改口播时必须同时返回 text 与 spokenText，spokenText 必须将所有数字/小数/英文缩写转为中文口播读法。mood/tempo 默认全片统一（不要逐块差异化语速，逐块跳变会让配音像拼接）；只有该块确实需要情绪/语速变化时才填 voiceOverride: true 并给出 mood/tempo，其余情况不要填 voiceOverride。`,
         userText: JSON.stringify({
           projectTitle: project.title,
           aspect: project.aspect,
@@ -366,7 +472,7 @@ ${motionManual}
         }),
         maxTokens: 4096,
       })
-      const rewritten = aiBlockSchema.parse(extractJsonObject(raw))
+      const rewritten = await parseAiJsonWithRepair(raw, aiBlockPatchSchema, { providerId, label: 'AI 单块重写' })
       const nextBlocks = sanitizeChoreographyBlocks(
         project.blocks.map((b) => {
           if (b.id !== blockId) return b
@@ -378,18 +484,30 @@ ${motionManual}
             id: b.id,
             annotationStyle: resolvedAnnotation,
             showPointer: resolvedAnnotation !== 'none',
-            tempo: rewritten.tempo ?? MOOD_TEMPO_DEFAULTS[resolvedMood] ?? b.tempo,
+            tempo: rewritten.tempo ?? b.tempo,
+            voiceOverride: rewritten.voiceOverride ?? b.voiceOverride,
             pauseMs: rewritten.pauseMs ?? MOOD_PAUSE_DEFAULTS[resolvedMood] ?? b.pauseMs,
             spokenText:
               rewritten.spokenText?.trim() ||
-              (project.voiceConfig.autoPronunciation ? applyPronunciation(rewritten.text) : rewritten.text),
-            assetId: rewritten.assetId && validAssetIds.has(rewritten.assetId) ? rewritten.assetId : b.assetId,
-            audio: undefined, // clear stale audio after text rewrite
+              (rewritten.text
+                ? project.voiceConfig.autoPronunciation
+                  ? applyPronunciation(rewritten.text)
+                  : rewritten.text
+                : b.spokenText),
+            assetId:
+              rewritten.assetId === undefined
+                ? b.assetId
+                : rewritten.assetId && validAssetIds.has(rewritten.assetId)
+                  ? rewritten.assetId
+                  : '',
+            // Clear stale audio only when narration actually changed.
+            audio: rewritten.text && rewritten.text !== b.text ? undefined : b.audio,
           }
         }),
         validAssetIds,
       )
-      const updated = await saveProject({ ...project, blocks: nextBlocks })
+      const updated = await updateProject(id, (current) => ({ ...current, blocks: nextBlocks }))
+      if (!updated) return Response.json({ error: '项目不存在' }, { status: 404 })
       return Response.json({ project: updated, director: { usedMultimodal, modelUsed } })
     }
 
@@ -422,7 +540,8 @@ ${motionManual}
       "speakerSide": "left 或 right",
       "mood": "natural | wonder | spark | hush | tender",
       "strength": 0.75,
-      "tempo": 1.06,
+      "tempo": 1.04,
+      "voiceOverride": false,
       "pauseMs": 220,
       "assetId": "如果匹配到用户上传的素材就填对应 assetId，否则留空字符串",
       "cameraMotion": "none | zoom-in | zoom-out | focus-zoom | pan",
@@ -470,8 +589,8 @@ ${motionManual}
       maxTokens: 8192,
     })
 
-    const output = fullScriptSchema.parse(extractJsonObject(raw))
-    const rawBlocks = output.blocks.map((item, idx) => {
+    const output = await parseAiJsonWithRepair(raw, fullScriptSchema, { providerId, label: 'AI 分镜生成' })
+    const rawBlocks = output.blocks.map((item) => {
       const resolvedMood: VoiceMood = item.mood ?? (item.type === 'hook' ? 'spark' : 'natural')
       const resolvedAssetId = item.assetId && validAssetIds.has(item.assetId) ? item.assetId : ''
       const resolvedType = blueprint.allowedBlocks.includes(item.type) ? item.type : 'spotlight'
@@ -487,8 +606,9 @@ ${motionManual}
         spokenText,
         speakerLabel:
           item.speakerSide === 'right' ? project.voiceConfig.secondaryName : project.voiceConfig.primaryName,
-        seed: 42 + idx,
-        tempo: item.tempo ?? MOOD_TEMPO_DEFAULTS[resolvedMood] ?? project.voiceConfig.defaultTempo,
+        seed: 42,
+        tempo: item.tempo ?? project.voiceConfig.defaultTempo,
+        voiceOverride: item.voiceOverride ?? false,
         pauseMs: item.pauseMs ?? MOOD_PAUSE_DEFAULTS[resolvedMood] ?? 220,
         cameraMotion: item.cameraMotion ?? 'none',
         annotationStyle: resolvedAnnotation,
@@ -498,19 +618,22 @@ ${motionManual}
     })
     const newBlocks = sanitizeChoreographyBlocks(rawBlocks, validAssetIds)
 
-    const updated = await saveProject({
-      ...project,
-      title: output.title || project.title,
-      blocks: newBlocks,
-      packaging: {
-        ...project.packaging,
-        ...(output.packaging ?? {}),
-        coverAssetId:
-          project.packaging.coverAssetId || project.assets.find((a) => a.kind === 'image')?.id || '',
+    // Storyboard review gate: return the generated storyboard as a preview
+    // (口播/强调/画面/预估时长 in the workbench) without overwriting the
+    // project. The user confirms via mode=apply-preview, or discards it.
+    return Response.json({
+      preview: {
+        title: output.title || project.title,
+        blocks: newBlocks,
+        packaging: {
+          ...project.packaging,
+          ...(output.packaging ?? {}),
+          coverAssetId:
+            project.packaging.coverAssetId || project.assets.find((a) => a.kind === 'image')?.id || '',
+        },
       },
+      director: { usedMultimodal, modelUsed },
     })
-
-    return Response.json({ project: updated, director: { usedMultimodal, modelUsed } })
   } catch (err) {
     return Response.json(
       { error: err instanceof Error ? err.message : 'AI 编剧生成失败，请检查模型配置后重试' },

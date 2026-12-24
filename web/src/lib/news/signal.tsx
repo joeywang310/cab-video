@@ -1,5 +1,6 @@
 import { AbsoluteFill, Img, staticFile } from 'remotion'
 import type { Show } from './model'
+import { containRect, imageSizeFromDataUrl, mapImagePointToBox } from '../shared/letterbox'
 export function Signal({
   show,
   index,
@@ -19,6 +20,15 @@ export function Signal({
     line = item?.lines[row],
     image = line && item.images[line.image]
   const lime = '#c1f95a'
+  // Arrow target is stored in image space; map through the contain letterbox
+  // (svg viewBox is the 562×443 box) so it lands on the clicked content.
+  const imageSize =
+    (image ? imageSizeFromDataUrl(image) : null) ?? (line ? item?.imageSizes?.[line.image] : null) ?? null
+  const arrowPoint = line
+    ? mapImagePointToBox(line.x, line.y, containRect(562, 443, imageSize?.width, imageSize?.height))
+    : null
+  const arrowX = arrowPoint ? (arrowPoint.xPct / 100) * 562 : 0
+  const arrowY = arrowPoint ? (arrowPoint.yPct / 100) * 443 : 0
   return (
     <AbsoluteFill
       style={{
@@ -107,14 +117,14 @@ export function Signal({
                     <path
                       stroke="#ec473d"
                       strokeWidth="4"
-                      d={`M0 225 L${line.x * 5.62} ${line.y * 4.43}`}
+                      d={`M0 225 L${arrowX} ${arrowY}`}
                       pathLength={1}
                       strokeDasharray={1}
                       strokeDashoffset={1 - appear}
                     />
                     <circle
-                      cx={line.x * 5.62}
-                      cy={line.y * 4.43}
+                      cx={arrowX}
+                      cy={arrowY}
                       r="16"
                       fill="#f004"
                       stroke="#ec473d"

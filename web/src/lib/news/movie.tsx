@@ -2,6 +2,8 @@ import { Signal } from './signal'
 import { AbsoluteFill, Html5Audio, Img, Sequence, staticFile, useCurrentFrame } from 'remotion'
 import { Host } from './host'
 import { sequence, type Props } from './model'
+import { containRect, imageSizeFromDataUrl, mapImagePointToBox } from '../shared/letterbox'
+import { splitCaptionLine, weightedCaptionIndex } from '../shared/captions'
 const teal = '#096d65',
   ink = '#152f36',
   red = '#c9442a',
@@ -20,9 +22,18 @@ export function Bulletin({ show, speech }: Props) {
   const item = show.items[active.item],
     line = item?.lines[active.line]
   const image = line && item.images[line.image]
-  const caption = active.text.replace(/\s+/g, ' ').match(/.{1,28}(?:[，。？！；]|$)|.{1,28}/gu) ?? []
+  const caption = splitCaptionLine(active.text, 28, '，。？！；')
   const spoken = Math.max(0, t - 4) / (active.sound ? active.sound.duration * 24 : active.frames - 5)
-  const sub = caption[Math.min(caption.length - 1, Math.floor(spoken * caption.length))]
+  const sub = caption[weightedCaptionIndex(caption, spoken)]
+  // Arrow target is stored in image space; map through the contain letterbox
+  // of the 562×443 image box so it lands on the clicked content.
+  const imageSize =
+    (image ? imageSizeFromDataUrl(image) : null) ?? (line ? item?.imageSizes?.[line.image] : null) ?? null
+  const arrowPoint = line
+    ? mapImagePointToBox(line.x, line.y, containRect(562, 443, imageSize?.width, imageSize?.height))
+    : null
+  const arrowX = arrowPoint ? 320 + (arrowPoint.xPct / 100) * 562 : 0
+  const arrowY = arrowPoint ? 22 + (arrowPoint.yPct / 100) * 443 : 0
   const tag = String(active.item + 1).padStart(2, '0')
   const last = active.item === show.items.length
   const mood = line?.mood ?? 'happy'
@@ -320,7 +331,7 @@ export function Bulletin({ show, speech }: Props) {
                       </marker>
                     </defs>
                     <path
-                      d={`M255 185 Q282 ${20 + line.y * 4.43} ${305 + line.x * 5.62} ${22 + line.y * 4.43}`}
+                      d={`M255 185 Q282 ${arrowY - 2} ${arrowX - 15} ${arrowY}`}
                       stroke={red}
                       strokeWidth="4"
                       pathLength="1"
@@ -330,8 +341,8 @@ export function Bulletin({ show, speech }: Props) {
                       markerEnd="url(#tip)"
                     />
                     <circle
-                      cx={320 + line.x * 5.62}
-                      cy={22 + line.y * 4.43}
+                      cx={arrowX}
+                      cy={arrowY}
                       r={14 + 2 * Math.sin(frame * 0.2)}
                       fill="#ee782133"
                       stroke={red}

@@ -1,4 +1,8 @@
 import { z } from 'zod'
+// Explicit `.ts` extensions: loaded directly by Node render scripts/tests
+// under --experimental-strip-types (no extensionless resolution there).
+import { buildSequentialTimeline } from '../shared/timeline.ts'
+import { speechLineKey } from '../shared/signature.ts'
 
 export const fps = 24
 export const sceneSchema = z.object({
@@ -27,17 +31,30 @@ export type Scene = z.infer<typeof sceneSchema>
 export type Project = z.infer<typeof projectSchema>
 export type Sound = { src: string; duration: number }
 export type MovieProps = { project: Project; images: Record<string, string>; sounds: Record<string, Sound> }
-export const soundKey = (p: Project, s: Scene) => JSON.stringify([p.voice, p.rate, s.text.trim()])
-export function timeline({ project, sounds }: MovieProps) {
-  let total = 0
-  const shots = project.scenes.map((scene) => {
+export const soundKey = (p: Project, s: Pick<Scene, 'text'>) => speechLineKey(p.voice, p.rate, s.text)
+/** Silent tail kept after narration ends, seconds. Scene duration is max(user seconds, audio + tail). */
+export const AUDIO_TAIL_SEC = 0.32
+
+export type TimelineOptions = {
+  audioTailSec?: number
+}
+
+export function timeline({ project, sounds }: MovieProps, options: TimelineOptions = {}) {
+  const audioTailSec = options.audioTailSec ?? AUDIO_TAIL_SEC
+  const measured = project.scenes.map((scene) => {
     const sound = sounds[soundKey(project, scene)]
-    const frames = Math.ceil(Math.max(scene.seconds, sound ? sound.duration + 0.55 : 0) * fps)
-    const start = total
-    total += frames
-    return { scene, sound, start, frames }
+    const frames = Math.ceil(Math.max(scene.seconds, sound ? sound.duration + audioTailSec : 0) * fps)
+    return { scene, sound, frames }
   })
-  return { shots, total, width: project.vertical ? 720 : 1280, height: project.vertical ? 1280 : 720 }
+  // Duration formula above is studio-specific; accumulation is shared.
+  const laid = buildSequentialTimeline(measured, (s) => s.frames)
+  const shots = laid.entries.map((entry) => ({ ...entry.item, start: entry.startFrame }))
+  return {
+    shots,
+    total: laid.totalFrames,
+    width: project.vertical ? 720 : 1280,
+    height: project.vertical ? 1280 : 720,
+  }
 }
 export const demo: Project = {
   title: '海风来信',

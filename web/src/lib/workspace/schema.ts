@@ -6,13 +6,13 @@ import { buildSequentialTimeline } from '../shared/timeline.ts'
 
 export const FPS = 30
 
-export const workflowIdSchema = z.enum(['ai-hack', 'ai-news', 'ai-dialogue'])
+export const workflowIdSchema = z.enum(['ai-hack', 'ai-news', 'ai-dialogue', 'linux-daily'])
 export type WorkflowId = z.infer<typeof workflowIdSchema>
 
 export const aspectRatioSchema = z.enum(['9:16', '16:9'])
 export type AspectRatio = z.infer<typeof aspectRatioSchema>
 
-export const themeIdSchema = z.enum(['cyber', 'editorial', 'terminal'])
+export const themeIdSchema = z.enum(['cyber', 'editorial', 'terminal', 'linux'])
 export type ThemeId = z.infer<typeof themeIdSchema>
 
 export const voiceMoodSchema = z.enum(['natural', 'wonder', 'spark', 'hush', 'tender'])
@@ -144,7 +144,20 @@ export const checklistItemSchema = z.object({
 })
 export type ChecklistItem = z.infer<typeof checklistItemSchema>
 
+const forumVisualSchema = z.object({
+  assetId: z.string().min(1).max(64),
+  label: z.string().max(48),
+  // Fraction of narration elapsed. Without a cue, divide the display time evenly.
+  at: z.number().min(0).max(0.98).optional(),
+  zoom: z.number().min(1).max(4).optional(),
+  x: z.number().min(0).max(1).optional(),
+  y: z.number().min(0).max(1).optional(),
+})
+export type ForumVisual = z.infer<typeof forumVisualSchema>
+const forumVisuals = z.array(forumVisualSchema).max(6).optional()
+
 export const blockSchema = z.object({
+  forumVisuals,
   id: z.string().min(1).max(64),
   type: blockTypeSchema,
   /** Short badge / section tag, e.g. "STEP 01" / "实测效果" */
@@ -158,7 +171,7 @@ export const blockSchema = z.object({
 
   /** Narration subtitle text shown on screen */
   text: z.string().max(240).default(''),
-  /** Optional pronunciation override passed to Voice Studio spokenText */
+  /** Optional pronunciation override passed to CAB Voice spokenText */
   spokenText: z.string().max(240).default(''),
 
   /** Voice director controls */
@@ -285,11 +298,27 @@ export const exportRecordSchema = z.object({
 })
 export type ExportRecord = z.infer<typeof exportRecordSchema>
 
+export const forumShotSchema = z.object({
+  forumVisuals,
+  assetId: z.string().max(64).default(''),
+  text: z.string().max(180).default(''),
+  floor: z.number().int().positive().optional(),
+  likes: z.number().int().nonnegative().optional(),
+})
+export const forumTopicSchema = z.object({
+  selectionReason: z.string().max(150).optional(),
+  url: z.string().max(1000).default(''),
+  title: z.string().max(60).default(''),
+  shots: z.array(forumShotSchema).min(2).max(3),
+})
+export type ForumTopic = z.infer<typeof forumTopicSchema>
+
 export const projectSchema = z.object({
   version: z.literal(2).default(2),
   id: z.string().regex(/^[a-z0-9][a-z0-9-_]{1,63}$/),
   title: z.string().trim().min(1).max(80),
   workflow: workflowIdSchema,
+  forumTopics: z.array(forumTopicSchema).max(5).optional(),
   theme: themeIdSchema.default('cyber'),
   aspect: aspectRatioSchema.default('9:16'),
   seriesName: z.string().max(32).default('AI 骚操作实验室'),

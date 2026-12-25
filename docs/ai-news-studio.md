@@ -26,7 +26,7 @@ flowchart TD
   B -->|可选，标题和原文| C["writeNews 调用文本连接器"]
   C -->|标题、口播、重点、表情| B
   B <-->|保存或读取| D["浏览器 IndexedDB"]
-  B -->|生成旁白| E["Voice Studio 或 macOS say"]
+  B -->|生成旁白| E["CAB Voice 或 macOS say"]
   B --> F["浏览器中的 Remotion Player"]
   E -->|WAV 和时长| F
   B -->|导出时提交 Show 快照| G["POST /api/news"]
@@ -102,7 +102,7 @@ flowchart TD
 
 ### 声音怎样与画面配合
 
-- [synthesize()](../web/src/lib/studio/speech.ts) 接收一批口播。千问人物通过 Voice Studio 的 batch 命令返回 WAV 和时长。系统音色通过 macOS say 生成，对应的单声道 PCM 每秒 44100 字节。
+- [synthesize()](../web/src/lib/studio/speech.ts) 接收一批口播。千问人物通过 CAB Voice 的 batch 命令返回 WAV 和时长。系统音色通过 macOS say 生成，对应的单声道 PCM 每秒 44100 字节。
 - 试听时按内容去重，只申请缺失的音频，客户端每批 8 段。修改箭头或表情不需要重新配音。导出时服务器根据提交的节目快照重新合成，在本次导出内去重。
 - 旁白从段落第 4 帧偏移处开始，约延迟 167 毫秒。字幕按标点和约 28 个字符分组，再按段内进度均分显示时间。长短句混排时，换字幕的时刻可能与真实停顿有偏差。
 - [橘猫主持人](../web/src/lib/news/host.tsx) 用 SVG 分层绘制，按帧号控制眨眼、摆头和嘴部开合。表情取自每段的 `mood`。嘴部在播报期间周期运动，未做音素级口型识别。背景音乐循环播放，最后 20 帧渐弱。

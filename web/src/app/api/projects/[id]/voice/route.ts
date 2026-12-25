@@ -40,7 +40,7 @@ export async function POST(request: Request, { params }: Params) {
     )
   } catch (err) {
     return Response.json(
-      { error: err instanceof Error ? err.message : '配音合成失败，请检查 Voice Studio 环境' },
+      { error: err instanceof Error ? err.message : '配音合成失败，请检查 CAB Voice 环境' },
       { status: 500 },
     )
   }

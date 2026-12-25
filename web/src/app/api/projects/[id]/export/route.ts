@@ -3,7 +3,8 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { editorAccess } from '@/lib/access'
 import { cancelJob, createJob, findActiveJob, getJob, JobConflictError, startJob, type JobContext } from '@/lib/jobs'
-import { aspectRatioSchema, type AspectRatio } from '@/lib/workspace/schema'
+import { forumDurationHint, validateForumVoices } from '@/lib/workspace/forum'
+import { computeTimeline, aspectRatioSchema, type AspectRatio } from '@/lib/workspace/schema'
 import { getProject, projectDir, projectFilePath, updateProject } from '@/lib/workspace/store'
 import { generateSrt, synthesizeProjectBlocks } from '@/lib/workspace/tts'
 
@@ -39,6 +40,14 @@ async function runExport(ctx: JobContext, projectId: string, aspect: AspectRatio
       }))
       if (merged) project = merged
     }
+  }
+
+  if (project.workflow === 'linux-daily') {
+    validateForumVoices(project)
+    if (project.blocks.some(b => !b.audio?.file)) throw new Error('每日热帖缺少配音，请先完成 CAB Voice 合成')
+    const seconds = computeTimeline(project).totalSec
+    const hint = forumDurationHint(seconds)
+    if (hint) throw new Error('配音后全片 ' + seconds.toFixed(1) + ' 秒，目标 120～180 秒。' + hint)
   }
 
   // Step 2: Write SRT subtitle file
@@ -104,6 +113,11 @@ export async function POST(request: Request, { params }: Params) {
   const project = await getProject(id)
   if (!project) return Response.json({ error: '项目不存在' }, { status: 404 })
 
+  if (project.workflow === 'linux-daily' && (project.blocks[0]?.id === 'forum_start' ||
+    project.blocks.some(b => !b.text.trim() || (b.type === 'spotlight' && !b.assetId)))) {
+    return Response.json({ error: '请先完成热帖分镜，并确认截图和口播完整' }, { status: 400 })
+  }
+
   const parsed = postBody.safeParse(await request.json().catch(() => ({})))
   if (!parsed.success) return Response.json({ error: '导出参数无效' }, { status: 400 })
 
@@ -122,7 +136,7 @@ export async function POST(request: Request, { params }: Params) {
       return Response.json({ error: err.message, jobId: err.activeJobId }, { status: 409 })
     throw err
   }
-  after(() => startJob(job.id, (ctx) => runExport(ctx, id, aspect, parsed.data.autoVoiceMissing)))
+  after(() => startJob(job.id, (ctx) => runExport(ctx, id, aspect, project.workflow === 'linux-daily' || parsed.data.autoVoiceMissing)))
   return Response.json({ job }, { status: 202 })
 }
 

@@ -4,11 +4,11 @@
  *
  * A signature must cover everything that changes the audio: the
  * post-processing version, voice, spoken text, delivery parameters, seed —
- * and the voice-studio revision (package version + model identity + the
+ * and the CAB Voice revision (package version + model identity + the
  * character profile hash), so retraining a character or swapping model
  * weights invalidates cached audio instead of silently reusing the old
  * voice. The revision string is composed here (pure) and *read* by
- * `studio/speech.ts` (`voiceStudioRevision`), which owns the filesystem
+ * `studio/speech.ts` (`voiceRevision`), which owns the filesystem
  * access; this module stays importable from tests and render scripts.
  *
  * Pure functions; only `node:crypto` is imported.
@@ -22,17 +22,11 @@ import { createHash } from 'node:crypto'
  */
 export const SPEECH_PROC_VERSION = 'proc2'
 
-/**
- * Placeholder revision used when the embedded voice-studio copy cannot be
- * inspected (files missing/unreadable, or a non-Qwen system voice). It is a
- * stable constant — never a timestamp — so signatures stay reproducible;
- * bump it manually only when the embedded copy is replaced without any
- * readable version marker changing. See docs/voice-studio-sync.md.
- */
-export const VOICE_STUDIO_REVISION_PLACEHOLDER = 'vs-rev-unknown'
+/** Stable fallback when engine metadata cannot be read. */
+export const VOICE_REVISION_PLACEHOLDER = 'vs-rev-unknown'
 
 export type VoiceRevisionParts = {
-  /** voice-studio package.json `version`, if readable. */
+  /** CAB Voice version.json `version`, if readable. */
   packageVersion?: string | null
   /** Model directory identity, e.g. `Qwen3-TTS-12Hz-1.7B-Base-8bit`. */
   modelId?: string | null
@@ -83,13 +77,13 @@ export type VoiceSignatureInput = {
  * Workspace block signature: post-processing version + voice revision +
  * delivery parameters. The revision defaults to the stable placeholder so
  * the function stays pure/deterministic; synthesis passes the real revision
- * read from the embedded voice-studio copy (`voiceStudioRevision`).
+ * read from the CAB Voice runtime (`voiceRevision`).
  * Changing either version re-synthesizes existing projects once so stale
  * audio is never mixed with new.
  */
 export function buildVoiceSignature(
   input: VoiceSignatureInput,
-  revision: string = VOICE_STUDIO_REVISION_PLACEHOLDER,
+  revision: string = VOICE_REVISION_PLACEHOLDER,
 ): string {
   return speechSignature([
     SPEECH_PROC_VERSION,

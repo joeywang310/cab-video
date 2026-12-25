@@ -1,4 +1,6 @@
+import { voiceRoot, voicePython, voiceScript } from '../voice-runtime.ts'
 import 'server-only'
+import { validateForumVoices } from './forum'
 import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,8 +15,7 @@ import {
   selectSpeechGroups,
   speechWeight,
   splitSpeechAudio,
-  voiceStudioRevision,
-  voiceStudioRoot,
+  voiceRevision,
   type PcmAudio,
 } from '../studio/speech'
 import { buildVoiceSignature } from '../shared/signature'
@@ -54,7 +55,6 @@ export type SynthesisInput = {
 }
 
 async function runVoiceBatchWithProgress(
-  voiceStudioRoot: string,
   manifestInputPath: string,
   outDir: string,
   onStep?: (current: number, total: number) => void,
@@ -63,13 +63,13 @@ async function runVoiceBatchWithProgress(
     let stderrBuf = ''
     let lineBuf = ''
     const child = spawn(
-      path.join(voiceStudioRoot, 'voice'),
-      ['batch', manifestInputPath, '--format', 'wav', '--out', outDir],
-      { cwd: voiceStudioRoot },
+      voicePython,
+      [voiceScript, 'batch', manifestInputPath, '--out', outDir],
+      { cwd: voiceRoot },
     )
     const timer = setTimeout(() => {
       child.kill('SIGTERM')
-      reject(new Error('Voice Studio 批量配音超时'))
+      reject(new Error('CAB Voice 批量配音超时'))
     }, 2_700_000)
 
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -99,7 +99,7 @@ async function runVoiceBatchWithProgress(
     child.on('close', (code) => {
       clearTimeout(timer)
       if (code === 0) resolve()
-      else reject(new Error(stderrBuf.slice(-400) || `Voice Studio 退出码 ${code}`))
+      else reject(new Error(stderrBuf.slice(-400) || `CAB Voice 退出码 ${code}`))
     })
   })
 }
@@ -150,7 +150,7 @@ type SpeechGroup = {
 }
 
 /**
- * Synthesize one or more blocks using Voice Studio (`./voice batch`) or the
+ * Synthesize one or more blocks using CAB Voice or the
  * macOS `say` fallback. Results are written directly into
  * `<projectDir>/voice/<blockId>-<signature>.wav` so browser preview and
  * Remotion MP4 export share the exact same audio files without re-synthesis.
@@ -170,6 +170,7 @@ export async function synthesizeProjectBlocks(
     throw new Error('本地配音需要在 Mac 本地环境运行')
   }
 
+  validateForumVoices(project)
   await ensureProjectDirs(project.id)
   const targetSet = blockIds?.length ? new Set(blockIds) : null
 
@@ -231,7 +232,7 @@ export async function synthesizeProjectBlocks(
   const revisionFor = (voice: string) => {
     let revision = revisionByVoice.get(voice)
     if (revision === undefined) {
-      revision = voiceStudioRevision(voice)
+      revision = voiceRevision(voice)
       revisionByVoice.set(voice, revision)
     }
     return revision
@@ -351,7 +352,7 @@ export async function synthesizeProjectBlocks(
       })
 
       await writeFile(manifestInputPath, JSON.stringify(batchPayload, null, 2), 'utf8')
-      await runVoiceBatchWithProgress(voiceStudioRoot(), manifestInputPath, outDir, (current) => {
+      await runVoiceBatchWithProgress(manifestInputPath, outDir, (current) => {
         const group = qwenGroups[current - 1]
         if (group) {
           options?.onProgress?.({
@@ -374,7 +375,7 @@ export async function synthesizeProjectBlocks(
         const item = manifest.find((m) => m.id === `seg_${idx}`) ?? manifest[idx]
         if (!item || !(item.duration > 0)) {
           throw new Error(
-            `Voice Studio 未返回段落 ${group.members.map((m) => m.blockId).join(', ')} 的音频`,
+            `CAB Voice 未返回段落 ${group.members.map((m) => m.blockId).join(', ')} 的音频`,
           )
         }
         const srcWav = path.join(

@@ -73,9 +73,10 @@ for (const name of sfxNames) {
 
 // Stage project assets (images & screencast videos). Assets referenced by a
 // block or the cover are required; unreferenced ones only warn.
+const sceneAssets = block => [block.assetId, block.secondaryAssetId, ...(block.forumVisuals ?? []).map(v => v.assetId)]
 const referencedAssetIds = new Set(
   [
-    ...project.blocks.flatMap((block) => [block.assetId, block.secondaryAssetId]),
+    ...project.blocks.flatMap(sceneAssets),
     project.packaging.coverAssetId,
   ].filter(Boolean),
 )
@@ -85,7 +86,7 @@ for (const asset of project.assets) {
   const dst = path.join(mediaDir, 'asset-' + asset.filename)
   const users = project.blocks
     .map((block, i) =>
-      block.assetId === asset.id || block.secondaryAssetId === asset.id ? `第 ${i + 1} 块(${block.id})` : null,
+      sceneAssets(block).includes(asset.id) ? `第 ${i + 1} 块(${block.id})` : null,
     )
     .filter(Boolean)
   if (project.packaging.coverAssetId === asset.id) users.push('封面')
@@ -103,7 +104,7 @@ for (const asset of project.assets) {
 }
 // Blocks pointing at an asset id that doesn't exist in the project at all.
 for (const [i, block] of project.blocks.entries()) {
-  for (const assetId of [block.assetId, block.secondaryAssetId].filter(Boolean)) {
+  for (const assetId of sceneAssets(block).filter(Boolean)) {
     if (!project.assets.some((asset) => asset.id === assetId)) {
       problems.push(`第 ${i + 1} 块(${block.id}) 引用的素材 ${assetId} 不存在于项目素材库`)
     }
@@ -174,7 +175,8 @@ try {
     serveUrl,
     compositionId: 'StudioMovie',
     inputProps,
-    concurrency: 4,
+    // Extra-tall forum screenshots can exhaust Chrome's graphics memory in parallel tabs.
+    concurrency: project.workflow === 'linux-daily' && project.assets.some(a => (a.height ?? 0) > 4096) ? 1 : 4,
     outputLocation: path.join(exportsDir, videoFile),
     stageLabel: 'video',
   })

@@ -1,13 +1,12 @@
 import 'server-only'
 import { execFile } from 'node:child_process'
-import path from 'node:path'
 import { promisify } from 'node:util'
-import { voiceStudioRoot } from './studio/speech'
+import { voicePython, voiceScript } from './voice-runtime'
 
 export async function voices() {
   if (process.platform !== 'darwin' || process.env.VERCEL) return []
   try {
-    const { stdout } = await promisify(execFile)(path.join(voiceStudioRoot(), 'voice'), ['voices'], {
+    const { stdout } = await promisify(execFile)(voicePython, [voiceScript, 'voices'], {
       timeout: 10000,
     })
     const { items } = JSON.parse(stdout) as { items: { id: string; name: string }[] }

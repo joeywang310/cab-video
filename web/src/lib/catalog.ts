@@ -35,7 +35,11 @@ export const workflows = {
     family: 'remotion',
     pipeline: 'workspace',
     route: '/',
-    description: '充分发挥 Voice Studio 多角色音色与情感优势。一人抛硬核玩法，一人替观众灵魂拷问，穿插截图与代码实锤。',
+    description: '充分发挥 CAB Voice 多角色音色与情感优势。一人抛硬核玩法，一人替观众灵魂拷问，穿插截图与代码实锤。',
+  },
+  'linux-daily': {
+    name: 'linux.do每日热帖', family: 'remotion', pipeline: 'workspace', route: '/',
+    description: '从 LINUX DO 日榜或指定链接采集主楼和热评截图，核对摘录后自动编排每日视频。',
   },
   news: {
     name: '资讯播报',
@@ -63,7 +67,7 @@ export const workflows = {
 export type WorkflowKey = keyof typeof workflows
 
 /** Workspace workflow ids, in home-page order. Matches `WorkflowId` in workspace/schema. */
-export const workspaceWorkflowIds = ['ai-hack', 'ai-news', 'ai-dialogue'] as const
+export const workspaceWorkflowIds = ['ai-hack', 'ai-news', 'ai-dialogue', 'linux-daily'] as const
 
 export const styles = [
   { id: 'brief', workflow: 'news', name: '橘子早报', detail: '暖色演播室 · 橘猫主持 · 重点标注' },

@@ -28,6 +28,7 @@ const workflowIcons: Record<WorkflowId, typeof Zap> = {
   'ai-hack': Zap,
   'ai-news': Newspaper,
   'ai-dialogue': Users,
+  'linux-daily': Newspaper,
 }
 
 function formatDuration(sec: number) {
@@ -104,7 +105,7 @@ export function WorkspaceHome({
               先选主题工作流，4 步流水线产出 AI 爆款视频
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
-              每个项目独立落盘管理，支持录屏 MP4/截图、AI 分镜编剧、Voice Studio 情感与读音分离配音，以及 9:16 竖屏 / 16:9 横屏双出 + 封面 SRT 打包。
+              每个项目独立落盘管理，支持录屏 MP4/截图、AI 分镜编剧、CAB Voice 情感与读音分离配音，以及 9:16 竖屏 / 16:9 横屏双出 + 封面 SRT 打包。
             </p>
             <div className="mt-5 flex flex-wrap items-center gap-3 text-xs text-slate-300">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5">
@@ -160,7 +161,7 @@ export function WorkspaceHome({
           </div>
         </div>
 
-        <div className="grid gap-5 md:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
           {Object.values(WORKFLOWS).map((wf) => {
             const Icon = workflowIcons[wf.id]
             const theme = THEMES[wf.defaultTheme]

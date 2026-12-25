@@ -7,6 +7,7 @@ const icons: Record<WorkflowKey, typeof Zap> = {
   'ai-hack': Zap,
   'ai-news': Newspaper,
   'ai-dialogue': Users,
+  'linux-daily': Newspaper,
   news: Newspaper,
   studio: Images,
   muse: Film,

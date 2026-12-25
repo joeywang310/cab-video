@@ -9,7 +9,7 @@ export { buildCaptionSegments, splitCaptionChunks } from '../shared/captions'
 
 /**
  * Parse a local PCM WAV file (16-bit, 24-bit, or 32-bit float) and compute
- * a 10ms RMS energy envelope in dBFS — mirrors Voice Studio `mastering.frames()`.
+ * a 10ms RMS energy envelope in dBFS — mirrors CAB Voice `mastering.frames()`.
  */
 export async function extractWavEnvelope(
   wavPath: string,

@@ -269,9 +269,13 @@ export async function removeProjectAsset(projectId: string, assetId: string): Pr
   const next = await updateProject(projectId, (current) => ({
     ...current,
     assets: current.assets.filter((a) => a.id !== assetId),
+    forumTopics: current.forumTopics?.map(topic=>({...topic,shots:topic.shots.map(shot=>({
+      ...shot,assetId:shot.assetId===assetId?'':shot.assetId,forumVisuals:shot.forumVisuals?.filter(v=>v.assetId!==assetId)
+    }))})),
     blocks: current.blocks.map((b) => ({
       ...b,
       assetId: b.assetId === assetId ? '' : b.assetId,
+      forumVisuals: b.forumVisuals?.filter(v => v.assetId !== assetId),
       secondaryAssetId: b.secondaryAssetId === assetId ? '' : b.secondaryAssetId,
     })),
     packaging: {

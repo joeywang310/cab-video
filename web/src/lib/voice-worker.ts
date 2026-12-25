@@ -2,15 +2,15 @@ import 'server-only'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
-import { voiceStudioRoot } from './studio/speech'
+import { voiceRoot, voicePython } from './voice-runtime'
 
 type Reply = { id: number; status: number; mime: string; data?: string; file?: string }
 const shared = globalThis as typeof globalThis & { cabVoice?: ReturnType<typeof start> }
 
 function start() {
-  const cwd = voiceStudioRoot()
+  const cwd = voiceRoot
   const { HOME, PATH, TMPDIR, LANG } = process.env
-  const child = spawn('.venv/bin/python', ['cab_worker.py'], {
+  const child = spawn(voicePython, ['cab_worker.py'], {
     cwd, env: { NODE_ENV: process.env.NODE_ENV, HOME, PATH, TMPDIR, LANG, PYTHONUTF8: '1' },
     stdio: ['pipe', 'inherit', 'inherit', 'pipe'],
   })

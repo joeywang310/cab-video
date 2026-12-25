@@ -1,3 +1,4 @@
+import { blockSchema } from './schema'
 import { MOTION_REGISTRY, type MotionRegistryEntry } from './motion-registry'
 import type { BlockType, SceneBlock, ThemeId, VideoProject, WorkflowId } from './schema'
 
@@ -23,6 +24,12 @@ export type ThemeSpec = {
 }
 
 export const THEMES: Record<ThemeId, ThemeSpec> = {
+  linux: {
+    id: 'linux', name: 'linux.do每日热帖', tagline: '墨黑、暖白与琥珀黄',
+    bg: '#17191e', surface: '#242830', surfaceAlt: '#343940', accent: '#ffbf39',
+    accentSoft: '#423720', secondary: '#f9d88a', text: '#faf9f6', muted: '#bdc1ca',
+    border: '#41454d', badgeBg: '#ffbf39', badgeText: '#17191e',
+  },
   cyber: {
     id: 'cyber',
     name: '极客霓虹',
@@ -551,7 +558,7 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
     name: 'AI 双人吐槽对谈',
     badge: '吃透多人 TTS',
     tagline: '干货主播 + 毒舌吐槽位交替接梗，完播率拉满',
-    description: '充分发挥 Voice Studio 多角色音色与情感优势。一人抛硬核玩法，一人替观众灵魂拷问，穿插截图与代码实锤。',
+    description: '充分发挥 CAB Voice 多角色音色与情感优势。一人抛硬核玩法，一人替观众灵魂拷问，穿插截图与代码实锤。',
     defaultAspect: '16:9',
     defaultTheme: 'terminal',
     defaultSeriesName: 'AI 闲聊局',
@@ -764,6 +771,15 @@ export const WORKFLOWS: Record<WorkflowId, WorkflowBlueprint> = {
       },
     ],
   },
+  'linux-daily': {
+    id: 'linux-daily', name: 'linux.do每日热帖', badge: '社区日榜',
+    tagline: '今日速览 → 主楼现场 → 高赞回复 → 话题回顾',
+    description: '从 LINUX DO 日榜或指定链接采集主楼和热评截图，核对摘录后自动编排每日视频。',
+    defaultAspect: '16:9', defaultTheme: 'linux', defaultSeriesName: 'linux.do每日热帖',
+    allowedBlocks: ['hook', 'spotlight', 'outro'], dualSpeaker: false, paceHint: '2～3 分钟 · CAB Voice',
+    scriptSystemPrompt: '根据 LINUX DO 主楼和评论摘录写中文口播，区分作者和回帖者观点，保留原意，不编造事实或点赞数。',
+    createStarterBlocks: () => [blockSchema.parse({ id: 'forum_start', type: 'hook', headline: 'linux.do每日热帖', text: '欢迎收看今天的社区热帖。' })],
+  },
 }
 
 export function createNewProject(input: {
@@ -797,8 +813,8 @@ export function createNewProject(input: {
       secondaryVoice: input.secondaryVoice || 'qwen:peach',
       primaryName: '小柚',
       secondaryName: '阿桃',
-      defaultTempo: 1.08,
-      bgmEnabled: true,
+      defaultTempo: bp.id === 'linux-daily' ? 1.04 : 1.08,
+      bgmEnabled: bp.id !== 'linux-daily',
       bgmVolume: 0.14,
       sfxEnabled: true,
       autoPronunciation: true,

@@ -51,3 +51,11 @@ next-env.d.ts
 # 本地运行时缓存与任务
 /.speech-cache/
 /.cab-jobs/
+
+# CAB Voice 本机资源
+/voice/.venv/
+/voice/.cache/
+/voice/audio/
+/voice/models/
+/voice/**/__pycache__/
+/test/__pycache__/

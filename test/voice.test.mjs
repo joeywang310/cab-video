@@ -25,3 +25,31 @@ test('拒绝来自其他站点的配音操作', async () => {
   })
   assert.equal(response.status, 403)
 })
+
+test('每日热帖通过 CAB Voice 合成并复用旁白', { skip: !process.env.CAB_TEST_TTS }, async () => {
+  async function api(path, method, body) {
+    const response = await fetch(base + '/api/projects' + path, {
+      method,
+      headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const data = await response.json()
+    assert.ok(response.ok, data.error)
+    return data
+  }
+  const { project } = await api('', 'POST', { workflow: 'linux-daily', title: '配音集成测试' })
+  const path = '/' + project.id
+  try {
+    assert.equal(project.voiceConfig.primaryVoice, 'qwen:yuzu')
+    const block = project.blocks[0]
+    block.text = block.spokenText = '欢迎收看每日热帖，这是新配音模块的测试。'
+    project.blocks = [block]
+    await api(path, 'PUT', project)
+    const result = await api(path + '/voice', 'POST', { force: true })
+    assert.equal(result.synthesized, 1)
+    assert.ok(result.project.blocks[0].audio)
+    assert.equal((await api(path + '/voice', 'POST', {})).reused, 1)
+  } finally {
+    await api(path, 'DELETE')
+  }
+})

@@ -1,9 +1,17 @@
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { redirect } from 'next/navigation'
 import { editorAccess } from '@/lib/access'
 import { voiceCommand } from '@/lib/voice-worker'
+
+// Keep local UI assets behind the same access checks as the voice commands.
+const assets = new Map<string, string>([
+  ['/desk', 'desk.html'],
+  ['/video', 'video.html'],
+  ...['desk.js', 'desk.css', 'video.js', 'video.css', 'characters.js', 'characters.css',
+    'recording.js', 'playback.js', 'studio-ui.js'].map(file => ['/' + file, file] as const),
+])
 
 async function handle(request: Request) {
   const { headers, method } = request
@@ -21,19 +29,25 @@ async function handle(request: Request) {
     if (!Number.isSafeInteger(length) || length <= 0 || length > 25 * 1024 ** 2)
       return Response.json({ error: '内容为空或超过大小限制。' }, { status: 413 })
   }
-  const result = await voiceCommand({
-    path: path === '/desk' ? '/' : path, host, origin, method, 'content-type': type,
-    body: method === 'POST' ? await request.text() : '',
-  })
-  if (!result) return Response.json({ error: '音色引擎繁忙或不可用，请检查本地 Python 环境。' }, { status: 503 })
   const out = new Headers({
-    'Content-Type': result.mime,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Cross-Origin-Resource-Policy': 'same-origin',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
   })
+  const asset = method === 'GET' && assets.get(path)
+  if (asset) {
+    const mime = asset.endsWith('.html') ? 'text/html' : asset.endsWith('.css') ? 'text/css' : 'text/javascript'
+    out.set('Content-Type', mime + '; charset=utf-8')
+    return new Response(await readFile('voice/' + asset, 'utf8'), { headers: out })
+  }
+  const result = await voiceCommand({
+    path, host, origin, method, 'content-type': type,
+    body: method === 'POST' ? await request.text() : '',
+  })
+  if (!result) return Response.json({ error: '音色引擎繁忙或不可用，请检查本地 Python 环境。' }, { status: 503 })
+  out.set('Content-Type', result.mime)
   if (!result.file) {
     const data = result.status === 204 ? null : Buffer.from(result.data ?? '', 'base64')
     return new Response(data, { status: result.status, headers: out })

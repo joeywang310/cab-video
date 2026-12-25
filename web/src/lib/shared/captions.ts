@@ -216,7 +216,7 @@ export function splitCaptionChunks(text: string): string[] {
 
 /**
  * Align caption chunks to real speech energy valleys near punctuation (same algorithm as
- * Voice Studio `mastering.cues()`), falling back gracefully to weighted proportional timing.
+ * CAB Voice `mastering.cues()`), falling back gracefully to weighted proportional timing.
  */
 export function buildCaptionSegments(
   text: string,

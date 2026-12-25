@@ -1,5 +1,7 @@
 'use client'
 
+import { ForumDesk } from './forum-desk'
+import { composeForum, forumDurationHint, forumDescription } from '@/lib/workspace/forum'
 import Link from 'next/link'
 import { Player, type PlayerRef } from '@remotion/player'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -166,7 +168,7 @@ export function ProjectWorkbench({
       initialProject.assets.length > 0 ||
       initialProject.exports.length > 0 ||
       initialProject.blocks.some((b) => Boolean(b.audio?.file))
-    return hasContent ? 2 : 1
+    return initialProject.blocks[0]?.id === 'forum_start' ? 1 : hasContent ? 2 : 1
   })
   const [selectedId, setSelectedId] = useState<string>(initialProject.blocks[0]?.id ?? '')
   const [dirty, setDirty] = useState(false)
@@ -215,6 +217,8 @@ export function ProjectWorkbench({
   const [currentFrame, setCurrentFrame] = useState(0)
 
   const blueprint = WORKFLOWS[project.workflow]
+  const forum = project.workflow === 'linux-daily'
+  const needsForum = forum && project.blocks[0]?.id === 'forum_start'
   const timeline = useMemo(() => computeTimeline(project), [project])
 
   const selectedIndex = Math.max(
@@ -242,6 +246,7 @@ export function ProjectWorkbench({
   }, [project.id, project.blocks])
 
   const voiceOptions = useMemo(() => {
+    if (forum) return speakers.filter(s=>s.id.startsWith('qwen:')).map(s=>({id:s.id,name:'CAB Voice · '+s.name}))
     const list = [
       ...speakers.map((s) => ({ id: s.id, name: `千问 · ${s.name}` })),
       { id: 'mac:Tingting', name: 'macOS · 婷婷 (普通话)' },
@@ -249,8 +254,9 @@ export function ProjectWorkbench({
       { id: 'off', name: '关闭旁白' },
     ]
     return list
-  }, [speakers])
+  }, [speakers, forum])
 
+  const durationHint = forum ? forumDurationHint(timeline.totalSec) : ''
   const voicedCount = project.blocks.filter((b) => Boolean(b.audio?.file)).length
 
   // Apply a server-returned project as the new local truth (explicit
@@ -459,7 +465,7 @@ export function ProjectWorkbench({
   function updateBlock(blockId: string, patch: Partial<SceneBlock>) {
     mutate((prev) => ({
       ...prev,
-      blocks: prev.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
+      blocks: prev.blocks.map((b) => (b.id === blockId ? { ...b, ...patch, ...(forum ? {audio:undefined} : {}) } : b)),
     }))
   }
 
@@ -506,6 +512,56 @@ export function ProjectWorkbench({
   }
 
   // Step 1: URL Ingest
+  function withForumDraft(prev: VideoProject, forumTopics: VideoProject['forumTopics']): VideoProject {
+    // Match on the base screenshot, never the row number after edits or recapture.
+    const shots = forumTopics?.flatMap(t => t.shots) ?? []
+    return {...prev,forumTopics,blocks:prev.blocks.map(block=>{
+      const shot=block.assetId && shots.find(s=>s.assetId===block.assetId)
+      return shot ? {...block,forumVisuals:shot.forumVisuals} : block
+    })}
+  }
+
+  async function collectForum(input: { urls: string[]; interactive: boolean } | { file: File; i: number; j: number; picture?: boolean }) {
+    const upload = 'file' in input
+    if (!upload && project.forumTopics?.length && !await confirm({
+      title: '重新采集帖子？', description: '采集成功后会替换当前选帖和摘录，已生成的分镜保持不变。'
+    })) return
+    setBusy(upload ? '保存截图…' : '正在采集主楼和热评，如有验证请在采集窗口完成…')
+    try {
+      if (dirty && !await saveToDisk(undefined, true)) return
+      const form = new FormData()
+      if (upload) form.append('file', input.file)
+      const res = await fetch('/api/projects/' + project.id + (upload ? '/assets' : '/forum'), {
+        method:'POST', body:upload ? form : JSON.stringify(input)
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error)
+      applyServerProject(data.project)
+      mutate(prev => withForumDraft(prev,upload ? prev.forumTopics?.map((topic,i)=>i!==input.i?topic:{
+        ...topic, shots:topic.shots.map((shot,j)=> {
+          if(j!==input.j)return shot
+          if(input.picture)return {...shot,forumVisuals:[...(shot.forumVisuals??[]),{assetId:data.asset.id,label:'效果截图'}]}
+          return {text:shot.text,assetId:data.asset.id,forumVisuals:shot.forumVisuals}
+        })
+      }) : data.topics))
+      if(data.errors?.length)toast.warning(data.errors.join('；'))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '采集失败', {duration:9000})
+    } finally { setBusy('') }
+  }
+
+  async function buildForum() {
+    try {
+      const next = composeForum(project)
+      if (project.blocks[0]?.id !== 'forum_start' && !await confirm({
+        title:'重新生成固定分镜？', description:'将替换原有分镜、口播修改和配音绑定。'
+      })) return
+      mutate(()=>next)
+      setSelectedId(next.blocks[0].id)
+      setStep(2)
+    } catch(e) { toast.error(e instanceof Error ? e.message : '请检查选帖') }
+  }
+
   async function handleIngestUrl() {
     if (!urlInput.trim()) return toast.error('请先粘贴网页或 GitHub 链接')
     setBusy('正在抓取网页与项目正文…')
@@ -810,7 +866,7 @@ export function ProjectWorkbench({
             <Save size={14} />
             {saving ? '保存中…' : dirty ? '保存修改' : '已自动保存'}
           </button>
-          <button type="button" className="btn-primary py-1.5 text-xs" onClick={() => setStep(4)}>
+          <button type="button" className="btn-primary py-1.5 text-xs" disabled={needsForum} onClick={() => setStep(4)}>
             <Download size={14} />
             去导出成片
           </button>
@@ -825,6 +881,7 @@ export function ProjectWorkbench({
             <button
               key={s.id}
               type="button"
+              disabled={needsForum && s.id > 1}
               onClick={() => setStep(s.id)}
               className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition ${
                 active
@@ -840,8 +897,8 @@ export function ProjectWorkbench({
                 {s.id}
               </span>
               <div className="min-w-0">
-                <div className="text-sm font-bold">{s.label}</div>
-                <div className={`truncate text-xs ${active ? 'text-white/80' : 'text-neutral-500'}`}>{s.desc}</div>
+                <div className="text-sm font-bold">{forum && s.id === 1 ? '选帖与截图' : s.label}</div>
+                <div className={`truncate text-xs ${active ? 'text-white/80' : 'text-neutral-500'}`}>{forum && s.id === 1 ? '日榜 / 主楼 / 热评' : s.desc}</div>
               </div>
               {s.id < 4 ? (
                 <ChevronRight size={15} className={`ml-auto shrink-0 ${active ? 'text-white/70' : 'text-neutral-300'}`} />
@@ -851,6 +908,20 @@ export function ProjectWorkbench({
         })}
       </nav>
 
+      {forum && !needsForum && step !== 1 ? (
+        <section className="card space-y-2 p-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>目标 2～3 分钟　·　{voicedCount === project.blocks.length ? '配音时长（含停顿）' : '预估时长'} {formatSec(timeline.totalSec)}</strong>
+            <span>{project.blocks.reduce((sum,b)=>sum+b.text.trim().length,0)} 字　·　CAB Voice　{voicedCount}/{project.blocks.length} 段</span>
+          </div>
+          <div className="relative h-2 overflow-hidden rounded-full bg-neutral-100">
+            <div className="absolute inset-y-0 left-1/2 w-1/4 bg-emerald-200" />
+            <div className="absolute inset-y-0 w-1 bg-slate-900" style={{left:Math.min(99.5,timeline.totalSec / 2.4)+'%'}}/>
+          </div>
+          {durationHint ? <p className="text-amber-800">{durationHint}</p> : null}
+          {!voiceOptions.length ? <p className="text-red-700">未找到 CAB Voice 人物，请先在音色工作台配置。</p> : null}
+        </section>
+      ) : null}
       {/* Global Busy Banner */}
       {busy ? (
         <div className="flex items-center justify-between gap-2.5 rounded-xl border border-primary/30 bg-violet-50 px-4 py-3 text-sm font-medium text-primary">
@@ -936,7 +1007,10 @@ export function ProjectWorkbench({
         </section>
       ) : null}
 
-      {step === 1 ? (
+      {step === 1 && project.workflow === 'linux-daily' ? (
+        <ForumDesk project={project} assets={assetUrls} busy={!!busy} run={collectForum}
+          change={forumTopics=>mutate(prev=>withForumDraft(prev,forumTopics))} compose={buildForum}/>
+      ) : step === 1 ? (
         <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
           <section className="card space-y-4 p-5">
             <div className="flex items-center justify-between">
@@ -1170,7 +1244,47 @@ export function ProjectWorkbench({
       {/* ===================================================================== */}
       {/* STEP 2: STORYBOARD & SCENE BLOCKS                                     */}
       {/* ===================================================================== */}
-      {step === 2 && activeBlock ? (
+      {step === 2 && forum && activeBlock && singleBlockPreview ? (
+        <div className="grid items-start gap-5 lg:grid-cols-2">
+          <section className="card space-y-3 p-5">
+            <strong>分镜流 · {project.blocks.length} 块</strong>
+            <p className="text-sm text-neutral-500">选择片段预览，核对口播与截图。返回选帖页可以更换截图并重新生成。</p>
+            {project.blocks.map((b,i) => (
+              <div className={selectedIndex === i ? 'rounded-xl bg-amber-50 p-3' : 'p-3'} key={b.id}>
+                <button className="mb-2 text-left text-sm font-bold" onClick={() => setSelectedId(b.id)}>
+                  {i+1}　{b.kicker}　{b.headline}
+                </button>
+                {b.kicker === '主楼' ? (
+                  <label className="block text-xs text-neutral-500">
+                    帖子大标题 · 回车换行，同步到该帖热评
+                    <textarea className="input my-2 w-full" rows={3} maxLength={60} value={b.headline}
+                      onFocus={() => setSelectedId(b.id)}
+                      onChange={e => {
+                        const headline = e.target.value
+                        mutate(prev => ({
+                          ...prev,
+                          blocks: prev.blocks.map(row => row.type === 'spotlight' && row.emphasis === b.emphasis
+                            ? {...row, headline} : row),
+                        }))
+                      }} />
+                  </label>
+                ) : null}
+                <textarea aria-label={b.kicker + '口播'} className="input w-full" rows={3} maxLength={240} value={b.text}
+                  onFocus={() => setSelectedId(b.id)}
+                  onChange={e => updateBlock(b.id,{text:e.target.value, spokenText:'', audio:undefined})}/>
+              </div>
+            ))}
+          </section>
+          <section className="card space-y-4 p-5 lg:sticky lg:top-4">
+            <Player key={activeBlock.id} component={StudioMovie}
+              inputProps={{project:singleBlockPreview.subProject,assetUrls,audioUrls}}
+              compositionWidth={singleBlockPreview.subTl.width} compositionHeight={singleBlockPreview.subTl.height}
+              durationInFrames={singleBlockPreview.subTl.totalFrames} fps={FPS} controls initialFrame={24}
+              style={{width:'100%'}} />
+            <button className="btn-primary w-full" onClick={()=>setStep(3)}>确认口播，进入配音 →</button>
+          </section>
+        </div>
+      ) : step === 2 && activeBlock ? (
         <div className="grid items-start gap-5 xl:grid-cols-[290px_minmax(0,1fr)_380px]">
           {/* Left: Storyboard Block List */}
           <aside className="card flex flex-col p-3.5">
@@ -2094,7 +2208,7 @@ export function ProjectWorkbench({
               ) : null}
 
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {Object.values(THEMES).map((th) => (
+                {Object.values(THEMES).filter(th => th.id !== 'linux').map((th) => (
                   <button
                     key={th.id}
                     type="button"
@@ -2119,7 +2233,7 @@ export function ProjectWorkbench({
       ) : null}
 
       {/* ===================================================================== */}
-      {/* STEP 3: VOICE STUDIO DIRECTOR DESK                                    */}
+      {/* STEP 3: CAB VOICE DIRECTOR DESK                                    */}
       {/* ===================================================================== */}
       {step === 3 ? (
         <div className="space-y-4">
@@ -2129,7 +2243,7 @@ export function ProjectWorkbench({
               <div>
                 <h2 className="flex items-center gap-2 text-base font-bold">
                   <AudioLines size={18} className="text-primary" />
-                  Voice Studio 导演配音台
+                  {forum ? 'CAB Voice · 每日热帖配音' : 'CAB Voice 导演配音台'}
                 </h2>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   直通本机 Qwen3-TTS 情感参数（Spark/Wonder/Hush/Tender）、口播读音分离（spokenText）、单句抽卡换种子与持久化缓存。
@@ -2167,6 +2281,7 @@ export function ProjectWorkbench({
                     mutate((p) => ({
                       ...p,
                       voiceConfig: { ...p.voiceConfig, primaryVoice: e.target.value },
+                      blocks: forum ? p.blocks.map(b=>b.voice ? b : {...b,audio:undefined}) : p.blocks,
                     }))
                   }
                 >
@@ -2178,7 +2293,7 @@ export function ProjectWorkbench({
                 </select>
               </div>
 
-              <div>
+              <div hidden={forum}>
                 <label className="label">副讲 / 吐槽位音色（双人模板）</label>
                 <select
                   className="input text-xs"
@@ -2211,6 +2326,7 @@ export function ProjectWorkbench({
                     mutate((p) => ({
                       ...p,
                       voiceConfig: { ...p.voiceConfig, defaultTempo: Number(e.target.value) },
+                      blocks: forum ? p.blocks.map(b=>b.voiceOverride ? b : {...b,audio:undefined,tempo:Number(e.target.value)}) : p.blocks,
                     }))
                   }
                 />
@@ -2754,6 +2870,20 @@ export function ProjectWorkbench({
                 </select>
               </div>
 
+              {forum && !needsForum ? (
+                <div className="space-y-2 border-t pt-3">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>发布简介 · {voicedCount === project.blocks.length ? '章节时间' : '预估章节'}</span>
+                    <button type="button" className="btn py-1 text-xs" onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(forumDescription(project))
+                        toast.success('已复制章节和来源')
+                      } catch { toast.error('请选中下方文字手动复制') }
+                    }}>复制简介</button>
+                  </div>
+                  <textarea readOnly className="input w-full text-xs" rows={9} value={forumDescription(project)} />
+                </div>
+              ) : null}
               {project.packaging.titleOptions.length > 0 ? (
                 <div className="space-y-1.5 border-t pt-3">
                   <div className="text-xs font-semibold text-neutral-600">备选爆款标题（点击复制）</div>

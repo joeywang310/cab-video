@@ -1,3 +1,4 @@
+import { ForumStage } from './ForumStage'
 import React from 'react'
 import {
   AbsoluteFill,
@@ -1649,6 +1650,11 @@ function SceneView({
   const assetUrl = asset ? assetUrls[asset.id] : undefined
   const hasAsset = Boolean(asset && assetUrl)
   const caption = getActiveCaptionState(block, localFrame, fps, audioOffsetFrames)
+
+  if (project.workflow === 'linux-daily') {
+    return <ForumStage durationFrames={durationFrames} visualUrl={id => assetUrls[id] && resolveMediaUrl(assetUrls[id])} project={project} block={block} src={assetUrl && resolveMediaUrl(assetUrl)}
+      frame={localFrame} fps={fps} caption={caption?.text} opacity={opacityOverride} />
+  }
 
   // Dynamic headline sizing so long titles never push assets off-screen
   const headlineLen = (block.headline || project.title || '').length

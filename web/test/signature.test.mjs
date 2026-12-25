@@ -7,7 +7,7 @@ import {
   speechLineKey,
   speechSignature,
   SPEECH_PROC_VERSION,
-  VOICE_STUDIO_REVISION_PLACEHOLDER,
+  VOICE_REVISION_PLACEHOLDER,
 } from '../src/lib/shared/signature.ts'
 import {
   encodeWav16,
@@ -18,7 +18,7 @@ import {
   selectSpeechGroups,
   speechWeight,
   splitSpeechAudio,
-  voiceStudioRevision,
+  voiceRevision,
 } from '../src/lib/studio/speech.ts'
 import { captionWeight } from '../src/lib/shared/captions.ts'
 
@@ -52,7 +52,7 @@ test('voice revision participates in the signature', () => {
   assert.notEqual(before, newModel)
   assert.equal(before, buildVoiceSignature(input, 'vs-2.0.0/model-a/profile-1'))
   assert.equal(SPEECH_PROC_VERSION, 'proc2')
-  assert.ok(VOICE_STUDIO_REVISION_PLACEHOLDER.length > 0)
+  assert.ok(VOICE_REVISION_PLACEHOLDER.length > 0)
 })
 
 test('composeVoiceRevision is stable and marks missing parts', () => {
@@ -69,14 +69,14 @@ test('composeVoiceRevision is stable and marks missing parts', () => {
   assert.notEqual(shortHash('peach'), shortHash('dacey'))
 })
 
-test('voiceStudioRevision reads the embedded copy and stays stable', () => {
-  const a = voiceStudioRevision('qwen:peach')
-  assert.equal(a, voiceStudioRevision('qwen:peach'))
+test('voiceRevision reads the CAB Voice runtime and stays stable', () => {
+  const a = voiceRevision('qwen:peach')
+  assert.equal(a, voiceRevision('qwen:peach'))
   assert.match(a, /^vs-/)
   // Unknown character still gets package/model identity, profile marked.
-  assert.match(voiceStudioRevision('qwen:no-such-character'), /profile-unknown$/)
-  assert.equal(voiceStudioRevision('Tingting'), 'mac-say')
-  assert.equal(voiceStudioRevision('qwen:bad/id'), VOICE_STUDIO_REVISION_PLACEHOLDER)
+  assert.match(voiceRevision('qwen:no-such-character'), /profile-unknown$/)
+  assert.equal(voiceRevision('Tingting'), 'mac-say')
+  assert.equal(voiceRevision('qwen:bad/id'), VOICE_REVISION_PLACEHOLDER)
 })
 
 test('speechSignature and speechLineKey', () => {

@@ -29,7 +29,9 @@ export async function POST(request: Request) {
     return Response.json({ error: '参数错误：请选择有效的工作流模板' }, { status: 400 })
   }
   const speakers = await voices()
-  const primaryVoice = speakers[0]?.id ?? 'mac:Tingting'
+  const primaryVoice = parsed.data.workflow === 'linux-daily'
+    ? speakers.find(s => s.id === 'qwen:yuzu')?.id ?? speakers[0]?.id ?? 'qwen:yuzu'
+    : speakers[0]?.id ?? 'mac:Tingting'
   const secondaryVoice = speakers[1]?.id ?? speakers[0]?.id ?? 'mac:Meijia'
   const project = await createProject({
     workflow: parsed.data.workflow,

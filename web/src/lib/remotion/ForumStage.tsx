@@ -207,10 +207,10 @@ export function ForumStage({
                     maxHeight: '100%',
                     width: '100%',
                     objectFit: 'contain',
-                    background: '#fff',
+                    background: '#171310',
                     borderRadius: 22,
                     boxShadow: '0 24px 55px #0005',
-                    border: '8px solid #fff',
+                    border: '2px solid #ffffff1f',
                     transform: 'scale(' + (0.97 + 0.03 * entry) + ')',
                   }}
                 />
